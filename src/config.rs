@@ -61,6 +61,8 @@ pub struct Config {
     pub switcher_tray: bool,
     /// Device cogwheels open the classic Sound control panel instead of the Settings app.
     pub legacy_sound_settings: bool,
+    /// The Devices tab also lists devices disabled in Windows.
+    pub show_disabled: bool,
     /// Index into `profiles` of the active profile.
     pub profile: usize,
     pub profiles: Vec<Volumes>,
@@ -85,6 +87,7 @@ impl Default for Config {
             favorite_devices: Vec::new(),
             switcher_tray: false,
             legacy_sound_settings: false,
+            show_disabled: false,
             profile: 0,
             profiles: vec![Volumes::new(); PROFILES],
             rules: Vec::new(),

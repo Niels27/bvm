@@ -2,6 +2,7 @@
 
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
 use crate::devices::{self, DeviceRow};
+use crate::spatial;
 use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget};
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
@@ -17,7 +18,9 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::HWND;
 
-pub const WIDTH: f32 = 380.0;
+pub const WIDTH: f32 = 418.0;
+/// Size of the small round icon buttons in device rows.
+const ICON: f32 = 22.0;
 const BG: Color32 = Color32::from_rgb(28, 28, 32);
 const TRACK: Color32 = Color32::from_rgb(46, 46, 53);
 const ACCENT: Color32 = Color32::from_rgb(63, 169, 245);
@@ -301,7 +304,7 @@ impl App {
                 changed = new;
                 self.handles.insert(app.key.clone(), handle);
             });
-            toggled = mute_button(ui, app.muted, &app.name, false);
+            toggled = mute_button(ui, app.muted, &app.name, false, 26.0);
         });
         ui.add_space(8.0);
 
@@ -316,80 +319,121 @@ impl App {
 
     /// The Devices tab: outputs, then microphones.
     fn devices(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let favorites = self.overlay.shared.config.lock().unwrap().favorite_devices.clone();
+        let (favorites, show_disabled) = {
+            let cfg = self.overlay.shared.config.lock().unwrap();
+            (cfg.favorite_devices.clone(), cfg.show_disabled)
+        };
         for (input, title, empty) in
             [(false, "Output", "No output devices found."), (true, "Input", "No microphones found.")]
         {
-            heading(ui, title);
+            ui.horizontal(|ui| {
+                heading(ui, title);
+                if !input {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut on = show_disabled;
+                        if ui.checkbox(&mut on, RichText::new("Show disabled").size(12.0).color(TEXT_DIM)).changed() {
+                            let mut cfg = self.overlay.shared.config.lock().unwrap();
+                            cfg.show_disabled = on;
+                            config::save(&cfg);
+                        }
+                    });
+                }
+            });
             ui.add_space(2.0);
-            let list: Vec<&DeviceRow> = snap.devices.iter().filter(|d| d.input == input).collect();
+            let list: Vec<&DeviceRow> =
+                snap.devices.iter().filter(|d| d.input == input && (d.enabled || show_disabled)).collect();
             if list.is_empty() {
                 ui.label(RichText::new(empty).color(TEXT_DIM));
             }
             for d in list {
-                self.device_row(ui, d, favorites.contains(&d.id));
+                let testing = snap.mic_test.as_deref() == Some(d.id.as_str());
+                self.device_row(ui, d, favorites.contains(&d.id), testing);
             }
             ui.add_space(6.0);
         }
     }
 
-    /// One device: default dot, name and value, slider with live level, then star, test, settings and mute.
-    fn device_row(&mut self, ui: &mut egui::Ui, d: &DeviceRow, favorite: bool) {
+    /// One device: default dot, name and value, slider with live level, then star, test,
+    /// spatial sound or enhancements, Windows settings and mute. Right-click to enable or disable.
+    fn device_row(&mut self, ui: &mut egui::Ui, d: &DeviceRow, favorite: bool, testing: bool) {
         let key = device_key(&d.id);
         let value = self.shown_value(&key, d.volume);
         let level = self.levels.get(&key).copied().unwrap_or(0.0);
         let kind = if d.input { "input" } else { "output" };
-        let mut changed = None;
-        let (mut make_default, mut star, mut test, mut settings, mut toggled) = (false, false, false, false, false);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        let mut actions: Vec<Cmd> = Vec::new();
+        let (mut star, mut settings) = (false, false);
+        let row = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let dot_tip = if d.default { format!("Default {kind}") } else { format!("Make this the default {kind}") };
-            make_default = default_dot(ui, d.default).on_hover_text(dot_tip).clicked() && !d.default;
+            if default_dot(ui, d.default, d.enabled).on_hover_text(dot_tip).clicked() && !d.default && d.enabled {
+                actions.push(Cmd::SetDefault(d.id.clone()));
+            }
             ui.add_space(4.0);
-            let buttons = if d.input { 3.0 } else { 4.0 };
-            let body_w = ui.available_width() - buttons * 26.0 - (buttons + 1.0) * 4.0;
+            let body_w = ui.available_width() - 5.0 * ICON - 6.0 * 2.0;
             ui.allocate_ui_with_layout(Vec2::new(body_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.horizontal(|ui| {
                     ui.set_width(body_w);
-                    let pct = format!("{}", (value * 100.0).round() as i32);
+                    let pct = if d.enabled { format!("{}", (value * 100.0).round() as i32) } else { "Disabled".into() };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(pct).size(12.0).color(TEXT_DIM).monospace());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let color = if d.default { Color32::WHITE } else { TEXT };
+                            let color = if !d.enabled { TEXT_DIM } else if d.default { Color32::WHITE } else { TEXT };
                             ui.add(egui::Label::new(RichText::new(&d.name).size(13.0).color(color)).truncate());
                         });
                     });
                 });
-                let (new, handle) = level_slider(ui, &d.name, value, level, d.muted);
-                changed = new;
-                self.handles.insert(key.clone(), handle);
+                if d.enabled {
+                    let (new, handle) = level_slider(ui, &d.name, value, level, d.muted);
+                    if let Some(v) = new {
+                        self.overrides.insert(key.clone(), (v, Instant::now()));
+                        actions.push(Cmd::DeviceVolume(d.id.clone(), v));
+                    }
+                    self.handles.insert(key.clone(), handle);
+                }
             });
             ui.add_space(4.0);
+            if !d.enabled {
+                // Same width as the five icons, so names stay aligned with enabled rows.
+                let enable = egui::Button::new(RichText::new("Enable").size(12.0)).min_size(Vec2::new(5.0 * ICON + 8.0, ICON));
+                if ui.add(enable).on_hover_text(format!("Enable this {kind} in Windows")).clicked() {
+                    actions.push(Cmd::SetEnabled(d.id.clone(), true));
+                }
+                return;
+            }
             let star_tip = if favorite { "Starred: the switcher tray icon cycles through starred outputs" } else { "Star" };
-            star = icon_button(ui, star_tip, |p, c, color| paint_star(p, c, if favorite { ACCENT } else { color }, favorite));
-            if !d.input {
-                test = icon_button(ui, "Play a test sound", paint_play);
+            star = icon_button(ui, star_tip, |p, c, color| paint_star(p, c, if favorite { ACCENT } else { color }, favorite))
+                .clicked();
+            if d.input {
+                let tip = if testing { "Stop the mic test" } else { "Test: speak and watch the bar" };
+                if icon_button(ui, tip, |p, c, color| paint_mic_test(p, c, if testing { ACCENT } else { color })).clicked() {
+                    actions.push(Cmd::MicTest((!testing).then(|| d.id.clone())));
+                }
+                self.effects_button(ui, d, &mut actions);
+            } else {
+                if icon_button(ui, "Play a test sound", paint_play).clicked() {
+                    actions.push(Cmd::TestTone(d.id.clone()));
+                }
+                self.spatial_button(ui, d, &mut actions);
             }
             settings = icon_button(ui, "Windows settings for this device", |p, c, color| {
-                p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(14.0), color);
-            });
-            toggled = mute_button(ui, d.muted, &d.name, d.input);
+                p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
+            })
+            .clicked();
+            if mute_button(ui, d.muted, &d.name, d.input, ICON) {
+                actions.push(Cmd::DeviceMute(d.id.clone(), !d.muted));
+            }
+        });
+        egui::Popup::context_menu(&row.response.interact(Sense::click())).show(|ui| {
+            let (label, on) = if d.enabled { ("Disable device", false) } else { ("Enable device", true) };
+            if ui.button(label).clicked() {
+                actions.push(Cmd::SetEnabled(d.id.clone(), on));
+            }
         });
         ui.add_space(8.0);
 
-        if let Some(v) = changed {
-            self.overrides.insert(key, (v, Instant::now()));
-            self.send(Cmd::DeviceVolume(d.id.clone(), v));
-        }
-        if toggled {
-            self.send(Cmd::DeviceMute(d.id.clone(), !d.muted));
-        }
-        if make_default {
-            self.send(Cmd::SetDefault(d.id.clone()));
-        }
-        if test {
-            self.send(Cmd::TestTone(d.id.clone()));
+        for cmd in actions {
+            self.send(cmd);
         }
         if settings {
             let legacy = self.overlay.shared.config.lock().unwrap().legacy_sound_settings;
@@ -406,7 +450,58 @@ impl App {
         }
     }
 
-    fn settings(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+    /// Surround icon that opens a small menu of the spatial sound formats this output supports.
+    fn spatial_button(&self, ui: &mut egui::Ui, d: &DeviceRow, actions: &mut Vec<Cmd>) {
+        let on = d.spatial.as_ref().is_some_and(|s| !s.current.eq_ignore_ascii_case(spatial::OFF));
+        let current = d.spatial.as_ref().and_then(|s| {
+            s.formats.iter().find(|(_, f)| f.eq_ignore_ascii_case(&s.current)).map(|(l, _)| l.clone())
+        });
+        let tip = match (&d.spatial, current) {
+            (None, _) => "Spatial sound isn't supported on this device".to_string(),
+            (Some(_), Some(c)) => format!("Spatial sound: {c}"),
+            (Some(_), None) => "Spatial sound".to_string(),
+        };
+        let resp = icon_response(ui, &tip, |p, c, color| {
+            let color = if on { ACCENT } else if d.spatial.is_none() { Color32::from_gray(80) } else { color };
+            paint_surround(p, c, color);
+        });
+        let Some(sp) = &d.spatial else { return };
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.label(RichText::new("Spatial sound").size(12.0).color(TEXT_DIM));
+            for (label, id) in &sp.formats {
+                if ui.selectable_label(id.eq_ignore_ascii_case(&sp.current), label).clicked() {
+                    actions.push(Cmd::Spatial(d.id.clone(), id.clone()));
+                }
+            }
+        });
+    }
+
+    /// Waveform icon that opens a small menu of the microphone's switchable enhancements.
+    fn effects_button(&self, ui: &mut egui::Ui, d: &DeviceRow, actions: &mut Vec<Cmd>) {
+        let on = d.effects.iter().any(|e| e.on);
+        let tip = match d.effects.as_slice() {
+            [] => "This microphone has no enhancements to switch".to_string(),
+            [one] => format!("{}: {}", one.name, if one.on { "on" } else { "off" }),
+            _ => "Enhancements".to_string(),
+        };
+        let resp = icon_response(ui, &tip, |p, c, color| {
+            let color = if on { ACCENT } else if d.effects.is_empty() { Color32::from_gray(80) } else { color };
+            paint_wave(p, c, color);
+        });
+        if d.effects.is_empty() {
+            return;
+        }
+        egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.label(RichText::new("Enhancements").size(12.0).color(TEXT_DIM));
+            for fx in &d.effects {
+                let mut checked = fx.on;
+                if ui.checkbox(&mut checked, &fx.name).changed() {
+                    actions.push(Cmd::Effect(d.id.clone(), fx.id, checked));
+                }
+            }
+        });
+    }
+    fn settings(&mut self, ui: &mut egui::Ui) {
         let gap = 14.0;
         heading(ui, "Shortcut to open");
         let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
@@ -422,32 +517,6 @@ impl App {
         }
         if self.capturing {
             self.capture_keys(ui.ctx());
-        }
-        ui.add_space(gap);
-
-        heading(ui, "Spatial sound");
-        match &snap.spatial {
-            Some(sp) => {
-                let current = sp
-                    .formats
-                    .iter()
-                    .find(|(_, f)| f.eq_ignore_ascii_case(&sp.current))
-                    .map(|(l, _)| l.clone())
-                    .unwrap_or_else(|| "Other".into());
-                egui::ComboBox::from_id_salt("spatial").width(ui.available_width() - 8.0).selected_text(current).show_ui(
-                    ui,
-                    |ui| {
-                        for (label, id) in &sp.formats {
-                            if ui.selectable_label(id.eq_ignore_ascii_case(&sp.current), label).clicked() {
-                                self.send(Cmd::Spatial(id.clone()));
-                            }
-                        }
-                    },
-                );
-            }
-            None => {
-                ui.label(RichText::new("Not available on this output device.").color(TEXT_DIM));
-            }
         }
         ui.add_space(gap);
 
@@ -754,7 +823,7 @@ impl eframe::App for App {
             }
             let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                 if self.settings_open {
-                    self.settings(ui, &snap)
+                    self.settings(ui)
                 } else if self.devices_tab {
                     self.devices(ui, &snap)
                 } else {
@@ -856,11 +925,11 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
 }
 
 /// Speaker (or microphone) mute button. Returns true when clicked.
-fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str, mic: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str, mic: bool, size: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let p = ui.painter();
     if resp.hovered() || resp.has_focus() {
-        p.circle_filled(rect.center(), 13.0, Color32::from_gray(48));
+        p.circle_filled(rect.center(), size / 2.0, Color32::from_gray(48));
     }
     let color = if muted { DANGER } else if resp.hovered() { TEXT } else { TEXT_DIM };
     if mic { paint_mic(p, rect.center(), color, muted) } else { paint_speaker(p, rect.center(), color, muted) }
@@ -869,27 +938,31 @@ fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str, mic: bool) -> bool {
     resp.on_hover_text(tip).clicked()
 }
 
-/// Small round icon button with a hover circle. Returns true when clicked.
-fn icon_button(ui: &mut egui::Ui, tip: &str, paint: impl FnOnce(&egui::Painter, Pos2, Color32)) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+/// Small round icon button with a hover circle.
+fn icon_button(ui: &mut egui::Ui, tip: &str, paint: impl FnOnce(&egui::Painter, Pos2, Color32)) -> egui::Response {
+    icon_response(ui, tip, paint)
+}
+
+fn icon_response(ui: &mut egui::Ui, tip: &str, paint: impl FnOnce(&egui::Painter, Pos2, Color32)) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::click());
     let p = ui.painter();
     if resp.hovered() || resp.has_focus() {
-        p.circle_filled(rect.center(), 13.0, Color32::from_gray(48));
+        p.circle_filled(rect.center(), ICON / 2.0, Color32::from_gray(48));
     }
     paint(p, rect.center(), if resp.hovered() { TEXT } else { TEXT_DIM });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    resp.on_hover_text(tip).clicked()
+    resp.on_hover_text(tip)
 }
 
 /// The dot left of a device: filled when it is Windows' default, click to make it so.
-fn default_dot(ui: &mut egui::Ui, on: bool) -> egui::Response {
+fn default_dot(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(18.0, 26.0), Sense::click());
     let p = ui.painter();
     let c = rect.center();
     if on {
         p.circle_filled(c, 5.5, ACCENT);
     } else {
-        let color = if resp.hovered() { TEXT } else { Color32::from_gray(90) };
+        let color = if resp.hovered() && enabled { TEXT } else { Color32::from_gray(if enabled { 90 } else { 60 }) };
         p.circle_stroke(c, 5.0, Stroke::new(1.5, color));
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, "Default device"));
@@ -932,6 +1005,35 @@ fn paint_star(p: &egui::Painter, c: Pos2, color: Color32, filled: bool) {
     } else {
         p.add(egui::Shape::closed_line(pts, Stroke::new(1.4, color)));
     }
+}
+
+/// Spatial sound: a listener dot with sound arcs on both sides.
+fn paint_surround(p: &egui::Painter, c: Pos2, color: Color32) {
+    p.circle_filled(c, 2.2, color);
+    let s = Stroke::new(1.4, color);
+    for r in [4.5f32, 7.5] {
+        for side in [0.0f32, std::f32::consts::PI] {
+            let pts: Vec<Pos2> = (-3..=3).map(|i| { let a = side + i as f32 * 0.22; Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()) }).collect();
+            p.add(egui::Shape::line(pts, s));
+        }
+    }
+}
+
+/// Enhancements: a voice waveform.
+fn paint_wave(p: &egui::Painter, c: Pos2, color: Color32) {
+    for (i, h) in [3.0f32, 7.0, 10.0, 6.0, 3.5].into_iter().enumerate() {
+        let x = c.x - 6.0 + i as f32 * 3.0;
+        p.line_segment([Pos2::new(x, c.y - h / 2.0), Pos2::new(x, c.y + h / 2.0)], Stroke::new(1.6, color));
+    }
+}
+
+/// Mic test: a small mic with a play triangle.
+fn paint_mic_test(p: &egui::Painter, c: Pos2, color: Color32) {
+    let capsule = Rect::from_center_size(Pos2::new(c.x - 2.5, c.y - 1.5), Vec2::new(4.5, 8.0));
+    p.rect_filled(capsule, CornerRadius::same(2), color);
+    p.line_segment([Pos2::new(c.x - 2.5, c.y + 3.0), Pos2::new(c.x - 2.5, c.y + 6.0)], Stroke::new(1.4, color));
+    let tri = vec![Pos2::new(c.x + 2.5, c.y - 3.0), Pos2::new(c.x + 7.0, c.y), Pos2::new(c.x + 2.5, c.y + 3.0)];
+    p.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
 }
 
 fn paint_play(p: &egui::Painter, c: Pos2, color: Color32) {
@@ -1154,7 +1256,7 @@ fn device_menu(shared: &Shared) -> Menu {
             let _ = menu.append(&PredefinedMenuItem::separator());
         }
         let _ = menu.append(&MenuItem::new(title, false, None));
-        for d in devices.iter().filter(|d| d.input == input) {
+        for d in devices.iter().filter(|d| d.input == input && d.enabled) {
             let item = CheckMenuItem::with_id(format!("{DEVICE_ITEM}{}", d.id), &d.name, true, d.default, None);
             let _ = menu.append(&item);
         }

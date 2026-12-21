@@ -15,12 +15,14 @@ Unlike the Windows mixer and EarTrumpet, SAM remembers each app's volume itself 
 
 ## Devices
 
-The Devices tab lists outputs first, then microphones. Each row has:
+The Devices tab lists outputs first, then microphones. Tick "Show disabled" to also list devices that are disabled in Windows; click Enable on one to turn it back on, or right-click any device to disable it. Each row has:
 
 - a dot on the left, filled for the current default device. Click an empty dot to make that device the default for everything (apps, games, and calls).
 - the device's own volume slider with a live level, and a mute button.
 - a star. The device switcher tray icon cycles through starred outputs.
-- a play button (outputs only) that plays a short chime on that device, even if it isn't the default.
+- a test button. On an output it plays a short chime on that device, even if it isn't the default. On a microphone it opens the mic until you click it again or close the panel, so its bar shows what it picks up. Nothing is recorded.
+- on an output, a spatial sound button (a dot with sound waves). It is blue when spatial sound is on; click it to pick Off, Windows Sonic, or a Dolby or DTS format the device supports.
+- on a microphone, an enhancements button (a waveform) for effects such as Voice clarity that the driver lets apps switch on or off. It is dimmed when the microphone offers none.
 - a gear that opens the device's page in Windows Settings, or the classic Sound control panel if you turned that on.
 
 ### Device switcher tray icon
@@ -37,7 +39,6 @@ Turn on "Show a device switcher icon in the tray" to get a second tray icon with
 | Closing minimizes to tray | On by default: the X button and Alt+F4 hide the panel. Turn it off and they quit SAM. |
 | Classic Windows volume icon | Shows the Windows speaker icon in the tray instead of the SAM logo. |
 | Move the mouse when opened with the shortcut | When you open the panel with the shortcut, the mouse moves onto it. Useful in games that hide or lock the cursor. Opening it from the tray never moves the mouse. Choose where it lands: the middle of the panel, the master volume bar, or the bar of the app you were using when you opened the panel. |
-| Spatial sound | Off, Windows Sonic, or whatever Dolby or DTS formats your output device supports. This is the same setting as in Windows Sound settings. |
 | Device switcher icon | Shows the second tray icon described above. |
 | Classic Sound control panel | The gear on a device opens the old Sound window (Playback or Recording tab) instead of Windows Settings. The old window can't jump to one device, so you pick it there. |
 | Hide the profile buttons | Hides A to E in the panel. The active profile and any app rules keep working. |
@@ -85,9 +86,9 @@ Tests: `cargo test`.
 ## Code layout
 
 - `src/audio.rs`: background thread that owns all Windows Core Audio objects, lists sessions and devices, restores saved volumes (`reconcile` holds the rules), and switches profiles for app rules.
-- `src/devices.rs`: lists output and input devices, sets the default device, plays the test chime, and opens Windows sound settings.
+- `src/devices.rs`: lists output and input devices, sets the default device, enables and disables devices, switches microphone enhancements, runs the speaker and mic tests, and opens Windows sound settings.
 - `src/app.rs`: the egui panel, settings, global shortcut, and both tray icons.
 - `src/win.rs`: Win32 helpers for placing and focusing the window, app names and icons, and autostart.
 - `src/config.rs`: settings file and profiles.
-- `src/spatial.rs`: reads and sets the spatial sound format of the default output device.
+- `src/spatial.rs`: reads and sets the spatial sound format of an output device.
 - `assets/sam.ico`, `assets/tray.ico` and `assets/switch.ico`: the app icon, its larger tray variant, and the device switcher icon, embedded in the exe by `build.rs`. `assets/make-icon.ps1` redraws them (`-Tray` and `-Switch` for the tray ones).

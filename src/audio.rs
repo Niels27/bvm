@@ -4,6 +4,7 @@
 use crate::config::{AppVolume, PROFILES};
 use crate::devices::{self, DeviceRow, LiveDevice};
 use crate::spatial::{self, SpatialState};
+use windows::core::GUID as EffectId;
 use crate::win::{self, IconRgba};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,8 +36,8 @@ pub struct Snapshot {
     pub master: Option<(f32, bool)>,
     pub apps: Vec<AppRow>,
     pub profile: usize,
-    /// None when the output device has no spatial sound support.
-    pub spatial: Option<SpatialState>,
+    /// The microphone being tested, if any.
+    pub mic_test: Option<String>,
     /// Active outputs, then active inputs.
     pub devices: Vec<DeviceRow>,
 }
@@ -47,8 +48,14 @@ pub enum Cmd {
     MasterVolume(f32),
     MasterMute(bool),
     Profile(usize),
-    /// Spatial sound format id; spatial::OFF turns it off.
-    Spatial(String),
+    /// Spatial sound format id for an output; spatial::OFF turns it off.
+    Spatial(String, String),
+    /// Switch a device enhancement on or off.
+    Effect(String, EffectId, bool),
+    /// Enable or disable a device in Windows.
+    SetEnabled(String, bool),
+    /// Keep this microphone open so its level shows; None stops the test.
+    MicTest(Option<String>),
     /// Wake the thread so the list is fresh when the panel opens.
     Refresh,
     /// Endpoint volume / mute of any output or input device, by endpoint id.
@@ -89,8 +96,6 @@ struct Seen {
 }
 
 struct Master {
-    /// Endpoint id, to notice when Windows switches the default output device.
-    id: String,
     volume: IAudioEndpointVolume,
     meter: Option<IAudioMeterInformation>,
 }
@@ -117,7 +122,9 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
     let mut master: Option<Master> = None;
     let mut live_devices: Vec<LiveDevice> = Vec::new();
     let mut device_rows: Vec<DeviceRow>;
-    let mut spatial_state = spatial::state();
+    // Spatial formats and enhancements per endpoint id; slow to read, so read once per device and after changes.
+    let mut extras: HashMap<String, (Option<SpatialState>, Vec<devices::Effect>)> = HashMap::new();
+    let mut mic_test: Option<devices::MicTest> = None;
     let mut dirty = false;
     let mut last_save = Instant::now();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
@@ -132,15 +139,42 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
         loop {
             match next {
                 Ok(Cmd::Refresh) => {
-                    spatial_state = spatial::state();
+                    extras.clear();
                     force_scan = true;
                 }
-                Ok(Cmd::Spatial(format)) => {
-                    if let Err(e) = spatial::set(&format) {
-                        crate::log(&format!("spatial sound {format}: {e}"));
+                Ok(Cmd::Spatial(id, format)) => {
+                    if let Err(e) = spatial::set(&id, &format) {
+                        crate::log(&format!("spatial sound {format} on {id}: {e}"));
                         *shared.notice.lock().unwrap() = Some(format!("Couldn't change spatial sound. {e}"));
                     }
-                    spatial_state = spatial::state();
+                    extras.remove(&id);
+                    force_scan = true;
+                }
+                Ok(Cmd::Effect(id, effect, on)) => {
+                    if let Err(e) = devices::set_effect(&enumerator, &id, effect, on) {
+                        crate::log(&format!("enhancement {effect:?} on {id}: {e}"));
+                        *shared.notice.lock().unwrap() = Some(format!("Couldn't change the enhancement. {e}"));
+                    }
+                    extras.remove(&id);
+                    force_scan = true;
+                }
+                Ok(Cmd::SetEnabled(id, on)) => {
+                    if let Err(e) = devices::set_enabled(&id, on) {
+                        crate::log(&format!("enable {on} {id}: {e}"));
+                        *shared.notice.lock().unwrap() = Some(format!("Couldn't change the device. {e}"));
+                    }
+                    extras.remove(&id);
+                    force_scan = true;
+                }
+                Ok(Cmd::MicTest(id)) => {
+                    mic_test = id.and_then(|id| match devices::MicTest::start(&enumerator, &id) {
+                        Ok(t) => Some(t),
+                        Err(e) => {
+                            crate::log(&format!("mic test {id}: {e}"));
+                            *shared.notice.lock().unwrap() = Some("Couldn't open the microphone.".into());
+                            None
+                        }
+                    });
                     force_scan = true;
                 }
                 Ok(Cmd::SetDefault(id)) => {
@@ -167,13 +201,17 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
         let scan_every = Duration::from_millis(if visible { 250 } else { 1000 });
         if force_scan || last_scan.elapsed() >= scan_every {
             last_scan = Instant::now();
-            let new_master = default_endpoint(&enumerator);
-            // Spatial sound belongs to the default device, so re-read it when that device changes.
-            if new_master.as_ref().map(|m| &m.id) != master.as_ref().map(|m| &m.id) {
-                spatial_state = spatial::state();
-            }
-            master = new_master;
+            master = default_endpoint(&enumerator);
             (device_rows, live_devices) = devices::list(&enumerator);
+            for d in device_rows.iter_mut().filter(|d| d.enabled) {
+                let (sp, fx) = extras.entry(d.id.clone()).or_insert_with(|| {
+                    if d.input { (None, devices::effects(&enumerator, &d.id)) } else { (spatial::state(&d.id), Vec::new()) }
+                });
+                (d.spatial, d.effects) = (sp.clone(), fx.clone());
+            }
+            if !visible || mic_test.as_ref().is_some_and(|t| !device_rows.iter().any(|d| d.id == t.id && d.enabled)) {
+                mic_test = None;
+            }
             let seen = scan(&enumerator, &mut first_seen, &mut names, shared);
             dirty |= reconcile_all(shared, &seen);
             live = seen
@@ -182,7 +220,8 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
                 .collect();
             dirty |= check_rules(shared, &live, &mut rule_wanted);
 
-            let snap = snapshot(shared, &names, &live, master.as_ref(), &spatial_state, &device_rows);
+            let testing = mic_test.as_ref().map(|t| t.id.clone());
+            let snap = snapshot(shared, &names, &live, master.as_ref(), testing, &device_rows);
             let changed = {
                 let mut cur = shared.snapshot.lock().unwrap();
                 let changed = *cur != snap;
@@ -194,6 +233,9 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
             }
         }
 
+        if let Some(t) = &mic_test {
+            t.drain();
+        }
         if visible {
             update_levels(shared, &live, master.as_ref(), &live_devices);
             if let Some(ctx) = shared.ctx.get() {
@@ -252,7 +294,7 @@ fn apply(shared: &Shared, live: &[Live], master: Option<&Master>, devs: &[LiveDe
             false
         }
         Cmd::Profile(p) => switch_profile(shared, live, p),
-        Cmd::Spatial(_) | Cmd::Refresh | Cmd::SetDefault(_) | Cmd::TestTone(_) => false,
+        Cmd::Spatial(..) | Cmd::Effect(..) | Cmd::SetEnabled(..) | Cmd::MicTest(_) | Cmd::Refresh | Cmd::SetDefault(_) | Cmd::TestTone(_) => false,
     }
 }
 
@@ -352,8 +394,7 @@ fn update_levels(shared: &Shared, live: &[Live], master: Option<&Master>, devs: 
 fn default_endpoint(e: &IMMDeviceEnumerator) -> Option<Master> {
     unsafe {
         let dev = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        let id = take_pwstr(dev.GetId().ok()?);
-        Some(Master { id, volume: dev.Activate(CLSCTX_ALL, None).ok()?, meter: dev.Activate(CLSCTX_ALL, None).ok() })
+        Some(Master { volume: dev.Activate(CLSCTX_ALL, None).ok()?, meter: dev.Activate(CLSCTX_ALL, None).ok() })
     }
 }
 
@@ -501,7 +542,7 @@ fn snapshot(
     names: &HashMap<String, String>,
     live: &[Live],
     master: Option<&Master>,
-    spatial: &Option<SpatialState>,
+    mic_test: Option<String>,
     devices: &[DeviceRow],
 ) -> Snapshot {
     let cfg = shared.config.lock().unwrap();
@@ -519,7 +560,7 @@ fn snapshot(
     let master = master.and_then(|m| unsafe {
         Some((m.volume.GetMasterVolumeLevelScalar().ok()?, m.volume.GetMute().ok()?.as_bool()))
     });
-    Snapshot { master, apps, profile: cfg.profile, spatial: spatial.clone(), devices: devices.to_vec() }
+    Snapshot { master, apps, profile: cfg.profile, mic_test, devices: devices.to_vec() }
 }
 
 fn stem(file: &str) -> String {
