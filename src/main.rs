@@ -5,6 +5,7 @@ mod app;
 mod audio;
 mod config;
 mod devices;
+mod shortcuts;
 mod spatial;
 mod win;
 

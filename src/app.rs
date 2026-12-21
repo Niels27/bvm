@@ -1,20 +1,23 @@
 //! The overlay panel: profile bar, mixer, settings, global shortcut and tray icon.
 
+mod shortcut_screen;
+use shortcut_screen::Capture;
+
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
 use crate::devices::{self, DeviceRow};
 use crate::spatial;
-use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget, SwitchMode};
+use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget, SwitchMode};
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::HWND;
 
@@ -68,20 +71,22 @@ impl Overlay {
 
     /// y_shortcut: opened with the global shortcut, the only case where the mouse is moved.
     fn toggle(&self, by_shortcut: bool) {
-        if win::is_visible(self.hwnd()) { self.hide() } else { self.show(by_shortcut) }
+        let on_top = self.shared.config.lock().unwrap().always_on_top;
+        let shown = win::is_visible(self.hwnd()) && (on_top || win::is_foreground(self.hwnd()));
+        if shown { self.hide() } else { self.show(by_shortcut) }
     }
 
     fn show(&self, by_shortcut: bool) {
-        let (pos, last_pos, move_cursor, snap_to) = {
+        let (pos, last_pos, move_cursor, snap_to, on_top) = {
             let c = self.shared.config.lock().unwrap();
-            (c.position, c.last_pos, c.move_cursor, c.snap_to)
+            (c.position, c.last_pos, c.move_cursor, c.snap_to, c.always_on_top)
         };
         *self.came_from.lock().unwrap() = win::foreground_exe();
         self.shared.visible.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Refresh);
         self.just_shown.store(true, Ordering::Relaxed);
         self.moved.store(false, Ordering::Relaxed);
-        win::place(self.hwnd(), WIDTH, self.height(), pos, last_pos, true);
+        win::place(self.hwnd(), WIDTH, self.height(), pos, last_pos, true, on_top);
         win::focus(self.hwnd());
         if move_cursor && by_shortcut {
             if snap_to == SnapTarget::Center {
@@ -127,6 +132,10 @@ pub struct App {
     levels: HashMap<String, f32>,
     /// Where each bar's handle was drawn this frame, for snapping the mouse.
     handles: HashMap<String, Pos2>,
+    /// The app being dragged to a new place, and how far below its row's top it was grabbed.
+    drag: Option<(String, f32)>,
+    /// Height of one app row including the gap after it, measured while drawing.
+    row_height: f32,
     /// Windows' speaker icon, shown next to the tray-icon setting; loaded the first time settings open.
     classic_icon: Option<Option<TextureHandle>>,
     settings_open: bool,
@@ -134,7 +143,13 @@ pub struct App {
     devices_tab: bool,
     /// Set when a device's Windows settings were opened: Some(false) until focus leaves, Some(true) until it returns.
     pinned: Option<bool>,
-    capturing: bool,
+    /// The shortcut being recorded.
+    capturing: Option<Capture>,
+    /// Settings shows the "More shortcuts" screen.
+    shortcuts_open: bool,
+    /// Hotkey id to what it does, shared with the hotkey handler.
+    actions: Arc<Mutex<HashMap<u32, Action>>>,
+    registered: Vec<HotKey>,
     had_focus: bool,
     autostart: bool,
     error: Option<String>,
@@ -180,11 +195,20 @@ impl App {
         });
 
         let hotkey_id = Arc::new(AtomicU32::new(0));
+        let actions: Arc<Mutex<HashMap<u32, Action>>> = Default::default();
         {
-            let (ov, id) = (overlay.clone(), hotkey_id.clone());
+            let (ov, id, actions) = (overlay.clone(), hotkey_id.clone(), actions.clone());
             GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-                if e.id == id.load(Ordering::Relaxed) && e.state == HotKeyState::Pressed {
+                if e.state != HotKeyState::Pressed {
+                    return;
+                }
+                if e.id == id.load(Ordering::Relaxed) {
                     ov.toggle(true);
+                } else {
+                    let action = actions.lock().unwrap().get(&e.id).cloned();
+                    if let Some(a) = action {
+                        shortcut_screen::run(&ov, &a);
+                    }
                 }
             }));
         }
@@ -197,11 +221,16 @@ impl App {
             overrides: HashMap::new(),
             levels: HashMap::new(),
             handles: HashMap::new(),
+            drag: None,
+            row_height: 49.0,
             classic_icon: None,
             settings_open: debug_pin().as_deref() == Some("settings"),
             devices_tab: false,
             pinned: None,
-            capturing: false,
+            capturing: None,
+            shortcuts_open: false,
+            actions: actions.clone(),
+            registered: Vec::new(),
             had_focus: false,
             autostart: win::autostart_enabled(),
             error: None,
@@ -216,6 +245,9 @@ impl App {
         if let Err(e) = app.set_hotkey(&saved) {
             app.error = Some(e);
             app.start_visible = true; // the user can't open it otherwise
+        }
+        if let Some(e) = app.register_shortcuts() {
+            app.error = Some(e);
         }
         if overlay.shared.config.lock().unwrap().switcher_tray {
             set_switcher(&overlay, true);
@@ -281,9 +313,9 @@ impl App {
     }
 
     fn mixer(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let (hidden_apps, mut show_hidden) = {
+        let (hidden_apps, mut show_hidden, order) = {
             let cfg = self.overlay.shared.config.lock().unwrap();
-            (cfg.hidden_apps.clone(), cfg.show_hidden)
+            (cfg.hidden_apps.clone(), cfg.show_hidden, cfg.app_order.clone())
         };
         if snap.apps.iter().any(|a| hidden_apps.contains(&a.key)) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -308,14 +340,81 @@ impl App {
             ui.add_space(6.0);
             return;
         }
+        let mut apps: Vec<&AppRow> = snap.apps.iter().collect();
+        apps.sort_by_key(|a| order.iter().position(|k| k == &a.key).unwrap_or(usize::MAX));
+        let all: Vec<String> = apps.iter().map(|a| a.key.clone()).collect();
+        apps.retain(|a| show_hidden || !hidden_apps.contains(&a.key));
+        self.app_list(ui, &apps, &all, &hidden_apps);
+    }
+
+    /// The app rows, reorderable by dragging an icon. Rows are placed by hand so they can slide
+    /// out of the way while one is being carried.
+    fn app_list(&mut self, ui: &mut egui::Ui, apps: &[&AppRow], all: &[String], hidden_apps: &[String]) {
+        if apps.is_empty() {
+            return;
+        }
         let ctx = ui.ctx().clone();
-        for app in &snap.apps {
-            let hidden = hidden_apps.contains(&app.key);
-            if hidden && !show_hidden {
-                continue;
+        let step = self.row_height;
+        let spacing = ui.spacing().item_spacing.y;
+        let size = Vec2::new(ui.available_width(), step * apps.len() as f32 - spacing);
+        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+        // The carried row: its index, where its top is now and which slot it would drop into.
+        let carried = self.drag.as_ref().and_then(|(key, grab)| {
+            let from = apps.iter().position(|a| &a.key == key)?;
+            let pointer = ctx.input(|i| i.pointer.latest_pos())?;
+            let top = (pointer.y - grab - area.top()).clamp(0.0, step * (apps.len() - 1) as f32);
+            Some((from, top, (top / step).round() as usize))
+        });
+        // The carried row is drawn last, on top of the rest.
+        let mut indices: Vec<usize> = (0..apps.len()).collect();
+        indices.sort_by_key(|&i| carried.is_some_and(|(from, ..)| from == i));
+        for i in indices {
+            let app = apps[i];
+            let id = egui::Id::unique(("app-row", &app.key));
+            let is_carried = carried.is_some_and(|(from, ..)| from == i);
+            let y = match carried {
+                Some((_, top, _)) if is_carried => ctx.animate_value_with_time(id, top, 0.0),
+                Some((from, _, to)) => {
+                    let mut slot = i - usize::from(i > from);
+                    slot += usize::from(slot >= to);
+                    ctx.animate_value_with_time(id, slot as f32 * step, 0.12)
+                }
+                None => ctx.animate_value_with_time(id, i as f32 * step, 0.12),
+            };
+            let rect = Rect::from_min_size(area.min + Vec2::new(0.0, y), Vec2::new(area.width(), step));
+            if is_carried {
+                let card = Rect::from_min_max(rect.min - Vec2::new(8.0, 4.0), Pos2::new(rect.right() + 6.0, rect.top() + 43.0));
+                let shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(120) };
+                ui.painter().add(shadow.as_shape(card, CornerRadius::same(10)));
+                ui.painter().rect_filled(card, CornerRadius::same(10), Color32::from_gray(48));
+                ui.scroll_to_rect(card, None);
             }
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&app.key).max_rect(rect));
             let icon = self.texture(&ctx, &app.key);
-            self.row(ui, app, icon.as_ref(), hidden);
+            self.row(&mut child, app, icon.as_ref(), hidden_apps.contains(&app.key));
+            let measured = child.min_rect().height() + spacing;
+            if (measured - self.row_height).abs() > 0.5 {
+                self.row_height = measured;
+                ctx.request_repaint();
+            }
+        }
+        if ctx.input(|i| i.pointer.primary_down()) {
+            if self.drag.is_some() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                ctx.request_repaint();
+            }
+        } else if let Some((key, _)) = self.drag.take() {
+            if let Some((from, top, to)) = carried {
+                // Settle into place from where the row was let go.
+                ctx.animate_value_with_time(egui::Id::unique(("app-row", &key)), top, 0.0);
+                if from != to {
+                    let before = apps.iter().filter(|a| a.key != key).nth(to).map(|a| a.key.as_str());
+                    let mut cfg = self.overlay.shared.config.lock().unwrap();
+                    config::reorder(&mut cfg.app_order, all, &key, before);
+                    config::save(&cfg);
+                }
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -332,7 +431,18 @@ impl App {
         let hovered = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0)));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
+            let icon_at = Rect::from_min_size(ui.cursor().min, Vec2::splat(26.0));
             app_icon(ui, icon, &app.name, is_master);
+            if !is_master {
+                // Grab the icon to move the app up or down the list.
+                let grip = ui.interact(icon_at, egui::Id::unique(("grip", &app.key)), Sense::drag());
+                if grip.drag_started()
+                    && let Some(press) = ui.input(|i| i.pointer.press_origin())
+                {
+                    self.drag = Some((app.key.clone(), press.y - icon_at.top()));
+                }
+                grip.on_hover_cursor(egui::CursorIcon::Grab);
+            }
             let mute_w = 26.0;
             let body_w = ui.available_width() - mute_w - ui.spacing().item_spacing.x;
             ui.allocate_ui_with_layout(Vec2::new(body_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -460,7 +570,25 @@ impl App {
                             let can_star = !d.input && d.enabled;
                             ui.scope(|ui| {
                                 ui.set_max_width(ui.available_width() - if can_star { 26.0 } else { 0.0 });
-                                ui.add(egui::Label::new(RichText::new(&d.name).size(13.0).color(color)).truncate());
+                                // Clicking the name makes it the default too. A cut-off name shows in full on hover.
+                                let selectable = d.enabled && !d.default;
+                                let mut label = egui::Label::new(RichText::new(&d.name).size(13.0).color(color))
+                                    .truncate()
+                                    .selectable(false);
+                                if selectable {
+                                    label = label.sense(Sense::click());
+                                }
+                                let resp = ui.add(label);
+                                if selectable {
+                                    if resp.hovered() {
+                                        let y = resp.rect.bottom() - 1.0;
+                                        ui.painter().hline(resp.rect.x_range(), y, Stroke::new(1.0, ACCENT));
+                                    }
+                                    egui::Popup::context_menu(&resp).show(|ui| device_menu_items(ui, d, &mut actions));
+                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        actions.push(Cmd::SetDefault(d.id.clone()));
+                                    }
+                                }
                             });
                             if can_star {
                                 star = star_button(ui, favorite, hovered);
@@ -521,12 +649,7 @@ impl App {
                 });
             });
         });
-        egui::Popup::context_menu(&row.response.interact(Sense::click())).show(|ui| {
-            let (label, on) = if d.enabled { ("Disable device", false) } else { ("Enable device", true) };
-            if ui.button(label).clicked() {
-                actions.push(Cmd::SetEnabled(d.id.clone(), on));
-            }
-        });
+        egui::Popup::context_menu(&row.response.interact(Sense::click())).show(|ui| device_menu_items(ui, d, &mut actions));
         ui.add_space(8.0);
 
         for cmd in actions {
@@ -603,17 +726,16 @@ impl App {
         let gap = 14.0;
         heading(ui, "Shortcut to open");
         let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
-        let text = if self.capturing { "Press the keys… (Esc to cancel)".to_string() } else { pretty(&current) };
-        let button = egui::Button::new(RichText::new(text).monospace()).min_size(Vec2::new(ui.available_width(), 30.0));
-        if ui.add(button).on_hover_text("Click, then press a key or key combination").clicked() && !self.capturing {
-            self.capturing = true;
-            self.error = None;
-            // Free the current shortcut so pressing it again can be recorded.
-            if let Some(h) = self.hotkey {
-                let _ = self.hotkeys.unregister(h);
+        ui.horizontal(|ui| {
+            let more_w = 120.0;
+            let width = ui.available_width() - more_w - ui.spacing().item_spacing.x;
+            self.key_button(ui, Capture::Open, &current, Vec2::new(width, 30.0));
+            if ui.add_sized([more_w, 30.0], egui::Button::new("More shortcuts")).clicked() {
+                self.cancel_capture();
+                self.shortcuts_open = true;
             }
-        }
-        if self.capturing {
+        });
+        if self.capturing.is_some() {
             self.capture_keys(ui.ctx());
         }
         ui.add_space(gap);
@@ -717,6 +839,12 @@ impl App {
             ui.radio_value(&mut cfg.position, Position::Remembered, "Where I left it")
                 .on_hover_text("Drag the panel by its header; it opens there next time");
         });
+        let on_top = ui
+            .checkbox(&mut cfg.always_on_top, "Open on top of other windows")
+            .on_hover_text("Turn off to let other windows cover SAM; it then stays open when you click elsewhere");
+        if on_top.changed() {
+            win::set_on_top(self.overlay.hwnd(), cfg.always_on_top);
+        }
         ui.checkbox(&mut cfg.move_cursor, "When opened with the shortcut, move the mouse to")
             .on_hover_text("Useful in games that hide or lock the cursor");
         ui.add_enabled_ui(cfg.move_cursor, |ui| {
@@ -803,33 +931,6 @@ impl App {
         });
     }
 
-    fn capture_keys(&mut self, ctx: &egui::Context) {
-        let pressed = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
-                _ => None,
-            })
-        });
-        let Some((key, mods)) = pressed else { return };
-        self.capturing = false;
-        let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
-        if key == egui::Key::Escape && mods.is_none() {
-            let _ = self.set_hotkey(&current);
-            return;
-        }
-        let mut spec = String::new();
-        for (on, name) in [(mods.ctrl, "ctrl+"), (mods.alt, "alt+"), (mods.shift, "shift+")] {
-            if on {
-                spec.push_str(name);
-            }
-        }
-        spec.push_str(key.name());
-        if let Err(e) = self.set_hotkey(&spec) {
-            self.error = Some(e);
-            let _ = self.set_hotkey(&current);
-        }
-    }
-
     /// Puts the mouse on the master bar or the bar of the app the user came from; the panel's middle if neither is shown.
     fn snap_cursor(&self, ctx: &egui::Context) {
         let target = match self.overlay.shared.config.lock().unwrap().snap_to {
@@ -857,13 +958,6 @@ impl App {
         }
     }
 
-    fn cancel_capture(&mut self) {
-        if self.capturing {
-            self.capturing = false;
-            let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
-            let _ = self.set_hotkey(&current);
-        }
-    }
 }
 
 impl eframe::App for App {
@@ -883,6 +977,7 @@ impl eframe::App for App {
         }
         if self.overlay.open_settings.swap(false, Ordering::Relaxed) {
             self.settings_open = true;
+            self.shortcuts_open = false;
         }
         if self.overlay.just_shown.swap(false, Ordering::Relaxed) {
             self.had_focus = false;
@@ -905,13 +1000,21 @@ impl eframe::App for App {
         }
         if focused {
             self.had_focus = true;
-        } else if self.had_focus && self.frames > 2 && debug_pin().is_none() && self.pinned.is_none() {
+        } else if self.had_focus && self.frames > 2 && debug_pin().is_none() && self.pinned.is_none()
+            && self.overlay.shared.config.lock().unwrap().always_on_top
+        {
             self.had_focus = false;
             self.cancel_capture();
             self.overlay.hide();
         }
-        if !self.capturing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.settings_open { self.settings_open = false } else { self.overlay.hide() }
+        if self.capturing.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.shortcuts_open {
+                self.shortcuts_open = false
+            } else if self.settings_open {
+                self.settings_open = false
+            } else {
+                self.overlay.hide()
+            }
         }
         self.overrides.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(2));
     }
@@ -936,7 +1039,8 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.set_height(28.0);
                     if self.settings_open {
-                        ui.label(RichText::new("Settings").size(15.0).color(TEXT));
+                        let title = if self.shortcuts_open { "More shortcuts" } else { "Settings" };
+                        ui.label(RichText::new(title).size(15.0).color(TEXT));
                     } else {
                         if tab_button(ui, "Volume", !self.devices_tab).clicked() {
                             self.devices_tab = false;
@@ -951,10 +1055,14 @@ impl eframe::App for App {
                         if close_button(ui).on_hover_text(close_tip).clicked() {
                             self.close();
                         }
-                        let (icon, tip) = if self.settings_open { ("Go back", "Back to the panel") } else { ("⚙", "Settings") };
+                        let (icon, tip) = if self.settings_open { ("Go back", "Back") } else { ("⚙", "Settings") };
                         if ui.add(header_button(icon, 15.0)).on_hover_text(tip).clicked() {
                             self.cancel_capture();
+                            if self.shortcuts_open {
+                            self.shortcuts_open = false;
+                        } else {
                             self.settings_open = !self.settings_open;
+                        }
                         }
                     });
                 });
@@ -979,7 +1087,9 @@ impl eframe::App for App {
             let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                 // The scroll bar floats in this strip, right of the content.
                 ui.set_max_width(WIDTH - 32.0);
-                if self.settings_open {
+                if self.settings_open && self.shortcuts_open {
+                    self.shortcuts_screen(ui)
+                } else if self.settings_open {
                     self.settings(ui)
                 } else if self.devices_tab {
                     self.devices(ui, &snap)
@@ -999,11 +1109,11 @@ impl eframe::App for App {
                 if self.overlay.moved.load(Ordering::Relaxed) {
                     win::resize(self.overlay.hwnd(), WIDTH, height);
                 } else {
-                    let (pos, last) = {
+                    let (pos, last, on_top) = {
                         let c = self.overlay.shared.config.lock().unwrap();
-                        (c.position, c.last_pos)
+                        (c.position, c.last_pos, c.always_on_top)
                     };
-                    win::place(self.overlay.hwnd(), WIDTH, height, pos, last, false);
+                    win::place(self.overlay.hwnd(), WIDTH, height, pos, last, false, on_top);
                 }
             }
         }
@@ -1324,10 +1434,7 @@ fn valid_exe(input: &str) -> Option<String> {
 }
 
 fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let open = MenuItem::new("Open", true, None);
-    let settings = MenuItem::new("Settings", true, None);
-    let quit_item = MenuItem::new("Quit", true, None);
-    let menu = Menu::with_items(&[&open, &settings, &quit_item])?;
+    let menu = main_menu(&overlay.shared);
     let tray = TrayIconBuilder::new()
         .with_id(MAIN_TRAY)
         .with_tooltip("SAM")
@@ -1344,18 +1451,23 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
         }
         // Rebuild the device menu as the mouse arrives, so a right-click always shows the current devices.
         TrayIconEvent::Enter { id, .. } if id.as_ref() == SWITCHER_TRAY => refresh_switcher(&ov.shared),
+        TrayIconEvent::Enter { id, .. } if id.as_ref() == MAIN_TRAY => TRAY.with(|t| {
+            if let Some(tray) = t.borrow().as_ref() {
+                tray.set_menu(Some(Box::new(main_menu(&ov.shared))));
+            }
+        }),
         _ => {}
     }));
-    let (open_id, settings_id, quit_id) = (open.id().clone(), settings.id().clone(), quit_item.id().clone());
+
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         if let Some(device) = e.id.as_ref().strip_prefix(DEVICE_ITEM) {
             let _ = overlay.tx.send(Cmd::SetDefault(device.to_string()));
-        } else if e.id == open_id {
+        } else if e.id == OPEN_ITEM {
             overlay.show(false);
-        } else if e.id == settings_id {
+        } else if e.id == SETTINGS_ITEM {
             overlay.open_settings.store(true, Ordering::Relaxed);
             overlay.show(false);
-        } else if e.id == quit_id {
+        } else if e.id == QUIT_ITEM {
             overlay.remember_position();
             quit(&overlay.shared);
         }
@@ -1374,6 +1486,31 @@ const MAIN_TRAY: &str = "sam";
 const SWITCHER_TRAY: &str = "sam-switcher";
 /// Menu item ids for devices are this prefix plus the endpoint id.
 const DEVICE_ITEM: &str = "device|";
+
+const OPEN_ITEM: &str = "open";
+const SETTINGS_ITEM: &str = "settings";
+const QUIT_ITEM: &str = "quit";
+
+/// SAM's own tray menu: the starred outputs sit between Open and Settings.
+fn main_menu(shared: &Shared) -> Menu {
+    let favorites = shared.config.lock().unwrap().favorite_devices.clone();
+    let devices = shared.snapshot.lock().unwrap().devices.clone();
+    let menu = Menu::new();
+    let _ = menu.append(&MenuItem::with_id(OPEN_ITEM, "Open", true, None));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let mut starred = devices.iter().filter(|d| !d.input && d.enabled && favorites.contains(&d.id)).peekable();
+    if starred.peek().is_none() {
+        let _ = menu.append(&MenuItem::new("Star outputs to list them here", false, None));
+    }
+    for d in starred {
+        let item = CheckMenuItem::with_id(format!("{DEVICE_ITEM}{}", d.id), &d.name, true, d.default, None);
+        let _ = menu.append(&item);
+    }
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&MenuItem::with_id(SETTINGS_ITEM, "Settings", true, None));
+    let _ = menu.append(&MenuItem::with_id(QUIT_ITEM, "Quit", true, None));
+    menu
+}
 
 /// Shows or removes the device-switcher tray icon.
 fn set_switcher(overlay: &Overlay, on: bool) {
@@ -1434,16 +1571,9 @@ fn refresh_switcher(shared: &Shared) {
 
 /// Left-click on the switcher icon: the next output of those chosen in Settings.
 fn cycle_output(overlay: &Overlay) {
-    let chosen = {
-        let cfg = overlay.shared.config.lock().unwrap();
-        match cfg.switch_mode {
-            SwitchMode::Favorites => cfg.favorite_devices.clone(),
-            SwitchMode::All => Vec::new(),
-            SwitchMode::Custom => cfg.switch_custom.clone(),
-        }
-    };
+    let chosen = overlay.shared.config.lock().unwrap().switch_list().to_vec();
     let devices = overlay.shared.snapshot.lock().unwrap().devices.clone();
-    if let Some(next) = devices::next_output(&devices, &chosen) {
+    if let Some(next) = devices::next_device(&devices, false, &chosen) {
         let name = devices.iter().find(|d| d.id == next).map(|d| d.name.clone()).unwrap_or_default();
         let _ = overlay.tx.send(Cmd::SetDefault(next));
         SWITCHER.with(|t| {
@@ -1507,6 +1637,14 @@ fn star_button(ui: &mut egui::Ui, favorite: bool, row_hovered: bool) -> bool {
         paint_star(ui.painter(), rect.center(), if resp.hovered() { Color32::WHITE } else { TEXT_DIM }, false);
     }
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// The right-click menu of a device row.
+fn device_menu_items(ui: &mut egui::Ui, d: &DeviceRow, actions: &mut Vec<Cmd>) {
+    let (label, on) = if d.enabled { ("Disable device", false) } else { ("Enable device", true) };
+    if ui.button(label).clicked() {
+        actions.push(Cmd::SetEnabled(d.id.clone(), on));
+    }
 }
 
 /// Red "Disable" text centred over a device's icons, on a soft red pill while hovered.

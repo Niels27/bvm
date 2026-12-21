@@ -179,9 +179,9 @@ pub fn round_corners(hwnd: HWND) {
     }
 }
 
-/// Sizes and positions the window, topmost: at `last` when remembered and still on a screen,
+/// Sizes and positions the window, topmost if `on_top`: at `last` when remembered and still on a screen,
 /// otherwise on the monitor under the mouse. Sizes are in egui points.
-pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, last: Option<[i32; 2]>, show: bool) {
+pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, last: Option<[i32; 2]>, show: bool, on_top: bool) {
     unsafe {
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);
@@ -203,7 +203,7 @@ pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, last: Opt
             (Position::BottomRight | Position::Remembered, None) => (wa.right - w - margin, wa.bottom - h - margin),
         };
         let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, flags);
+        let _ = SetWindowPos(hwnd, Some(if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST }), x, y, w, h, flags);
     }
 }
 
@@ -382,5 +382,18 @@ pub fn classic_volume_rgba(size: i32) -> Option<IconRgba> {
         let r = icon_to_rgba(icon);
         let _ = DestroyIcon(icon);
         r
+    }
+}
+
+/// True while the window has the keyboard.
+pub fn is_foreground(hwnd: HWND) -> bool {
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
+/// Moves the window in or out of the always-on-top layer without touching its place or focus.
+pub fn set_on_top(hwnd: HWND, on: bool) {
+    let layer = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }

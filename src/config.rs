@@ -22,6 +22,36 @@ pub enum SwitchMode {
     Custom,
 }
 
+/// Something a global shortcut can do, besides opening the panel.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum Action {
+    MuteAll,
+    MasterUp,
+    MasterDown,
+    /// The app in front.
+    FrontMute,
+    FrontUp,
+    FrontDown,
+    /// Chosen apps (by exe name), muted and unmuted together.
+    MuteApps(Vec<String>),
+    MuteMic,
+    NextMic,
+    /// A microphone, by endpoint id.
+    Mic(String),
+    NextOutput,
+    /// An output, by endpoint id.
+    Output(String),
+    NextProfile,
+    Profile(usize),
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Shortcut {
+    /// global-hotkey syntax; empty while no key is set.
+    pub keys: String,
+    pub action: Action,
+}
+
 /// Where the mouse goes when the panel opens (if move_cursor is on).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum SnapTarget {
@@ -82,6 +112,12 @@ pub struct Config {
     pub hidden_apps: Vec<String>,
     /// The Volume tab also lists the hidden apps.
     pub show_hidden: bool,
+    /// Order the user dragged the apps into (by exe name). Apps not in it follow alphabetically.
+    pub app_order: Vec<String>,
+    /// The extra global shortcuts from "More shortcuts".
+    pub shortcuts: Vec<Shortcut>,
+    /// The panel stays above other windows, and closes when you click elsewhere.
+    pub always_on_top: bool,
     /// Index into `profiles` of the active profile.
     pub profile: usize,
     pub profiles: Vec<Volumes>,
@@ -112,6 +148,9 @@ impl Default for Config {
             show_disabled: false,
             hidden_apps: Vec::new(),
             show_hidden: false,
+            app_order: Vec::new(),
+            shortcuts: Vec::new(),
+            always_on_top: true,
             profile: 0,
             profiles: vec![Volumes::new(); PROFILES],
             rules: Vec::new(),
@@ -131,6 +170,15 @@ impl Config {
         &mut self.profiles[self.profile]
     }
 
+    /// The outputs a switch cycles through; empty means all of them.
+    pub fn switch_list(&self) -> &[String] {
+        match self.switch_mode {
+            SwitchMode::Favorites => &self.favorite_devices,
+            SwitchMode::All => &[],
+            SwitchMode::Custom => &self.switch_custom,
+        }
+    }
+
     /// Repairs anything a hand-edited or older file could get wrong.
     fn normalize(&mut self) {
         self.profiles.resize(PROFILES, Volumes::new());
@@ -144,6 +192,19 @@ impl Config {
             r.exe = r.exe.trim().to_lowercase();
         }
     }
+}
+
+/// Moves `key` in front of `before`, or to the end. `current` is every app on screen, in display order;
+/// apps not running right now keep their place in `order`.
+pub fn reorder(order: &mut Vec<String>, current: &[String], key: &str, before: Option<&str>) {
+    for k in current {
+        if !order.contains(k) {
+            order.push(k.clone());
+        }
+    }
+    order.retain(|k| k != key);
+    let at = before.and_then(|b| order.iter().position(|k| k == b)).unwrap_or(order.len());
+    order.insert(at, key.to_string());
 }
 
 pub fn dir() -> PathBuf {
@@ -214,6 +275,16 @@ mod tests {
         let mut c: Config = serde_json::from_str(json).unwrap();
         c.normalize();
         c
+    }
+
+    #[test]
+    fn reorder_keeps_absent_apps_in_place() {
+        let list = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let mut order = list("a gone b");
+        reorder(&mut order, &list("a b c"), "c", Some("a"));
+        assert_eq!(order, list("c a gone b"));
+        reorder(&mut order, &list("c a b"), "c", None);
+        assert_eq!(order, list("a gone b c"));
     }
 
     #[test]

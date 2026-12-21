@@ -315,10 +315,10 @@ pub fn open_settings(id: &str, input: bool, legacy: bool) {
     }
 }
 
-/// The output to switch to from the tray: the next of `chosen` after the current default.
-/// With nothing chosen, or none of it connected, every output takes part.
-pub fn next_output(devices: &[DeviceRow], chosen: &[String]) -> Option<String> {
-    let outputs: Vec<&DeviceRow> = devices.iter().filter(|d| !d.input && d.enabled).collect();
+/// The output (or microphone) to switch to: the next of `chosen` after the current default.
+/// With nothing chosen, or none of it connected, every one takes part.
+pub fn next_device(devices: &[DeviceRow], input: bool, chosen: &[String]) -> Option<String> {
+    let outputs: Vec<&DeviceRow> = devices.iter().filter(|d| d.input == input && d.enabled).collect();
     let picked: Vec<&DeviceRow> = outputs.iter().copied().filter(|d| chosen.contains(&d.id)).collect();
     let pool = if picked.is_empty() { outputs } else { picked };
     let current = pool.iter().position(|d| d.default);
@@ -351,31 +351,31 @@ mod tests {
     fn cycles_through_favourites_only() {
         let d = [out("a", true), out("b", false), out("c", false)];
         let favs = ["a".to_string(), "c".to_string()];
-        assert_eq!(next_output(&d, &favs).as_deref(), Some("c"));
+        assert_eq!(next_device(&d, false, &favs).as_deref(), Some("c"));
         let d = [out("a", false), out("b", false), out("c", true)];
-        assert_eq!(next_output(&d, &favs).as_deref(), Some("a"));
+        assert_eq!(next_device(&d, false, &favs).as_deref(), Some("a"));
     }
 
     #[test]
     fn nothing_chosen_cycles_all_outputs() {
         let d = [out("a", false), out("b", true), out("c", false)];
-        assert_eq!(next_output(&d, &[]).as_deref(), Some("c"));
-        assert_eq!(next_output(&d, &["unplugged".to_string()]).as_deref(), Some("c"));
-        assert_eq!(next_output(&d, &["a".to_string()]).as_deref(), Some("a"));
-        assert_eq!(next_output(&d[1..2], &[]), None);
+        assert_eq!(next_device(&d, false, &[]).as_deref(), Some("c"));
+        assert_eq!(next_device(&d, false, &["unplugged".to_string()]).as_deref(), Some("c"));
+        assert_eq!(next_device(&d, false, &["a".to_string()]).as_deref(), Some("a"));
+        assert_eq!(next_device(&d[1..2], false, &[]), None);
     }
 
     #[test]
     fn default_not_among_favourites_goes_to_first_favourite() {
         let d = [out("a", false), out("b", true), out("c", false)];
-        assert_eq!(next_output(&d, &["a".into(), "c".into()]).as_deref(), Some("a"));
+        assert_eq!(next_device(&d, false, &["a".into(), "c".into()]).as_deref(), Some("a"));
     }
 
     #[test]
     fn disabled_outputs_are_skipped() {
         let mut d = [out("a", true), out("b", false), out("c", false)];
         d[1].enabled = false;
-        assert_eq!(next_output(&d, &[]).as_deref(), Some("c"));
+        assert_eq!(next_device(&d, false, &[]).as_deref(), Some("c"));
     }
 
     #[test]

@@ -9,17 +9,17 @@ Unlike the Windows mixer and EarTrumpet, SAM remembers each app's volume itself 
 - Ctrl + Alt + V opens or closes the panel. You can change the shortcut in Settings; a single key such as F9 works too.
 - Drag a slider, scroll the mouse wheel over it, or click the speaker icon to mute. The brighter part of each bar shows how loud the app is playing right now.
 - The A to E buttons under the tabs are profiles. Each one keeps its own volume for every app. Click a letter and all volumes switch to what that profile last had. There's nothing to save: any change you make goes into the profile you're on.
-- Esc, the X button, or clicking anywhere outside the panel closes it. Opening a device's Windows settings is the exception: the panel stays open until you come back to it.
+- Esc, the X button, or clicking anywhere outside the panel closes it (unless you turned off "Open on top of other windows"). Opening a device's Windows settings is the exception: the panel stays open until you come back to it.
 - Drag the empty part of the header to move the panel. It opens in its usual spot again next time.
-- The list updates by itself while the panel is open, and so does the list of devices. An app appears the first time it plays sound and then stays listed for as long as it's running, even while it's silent (Teams drops its sound session between calls). Apps built on WebView2, such as the new Teams and Outlook, are listed under their own name.
+- The list updates by itself while the panel is open, and so does the list of devices. Drag an app's icon to move it up or down; the order is saved. An app appears the first time it plays sound and then stays listed for as long as it's running, even while it's silent (Teams drops its sound session between calls). Apps built on WebView2, such as the new Teams and Outlook, are listed under their own name.
 - Point at an app and click the eye after its name to hide it. Click "Show hidden" at the top of the list to see hidden apps in their usual places, with Unhide on each. Hidden apps still get their saved volume.
-- The tray icon opens the panel on left-click. Right-click it for Settings and Quit.
+- The tray icon opens the panel on left-click. Right-click it to switch to one of your starred outputs, or for Settings and Quit.
 
 ## Devices
 
 The Devices tab lists outputs first, then microphones. Click "Show disabled" to also list devices that are disabled in Windows; click Enable on one to turn it back on, or Disable above the icons of an enabled one to turn it off. Right-clicking a device does the same. Each row has:
 
-- a dot on the left, filled for the current default device. Click an empty dot to make that device the default for everything (apps, games, and calls).
+- a dot on the left, filled for the current default device. Click an empty dot, or the device's name, to make that device the default for everything (apps, games, and calls).
 - the device's own volume slider with a live level, and a mute button.
 - a star after the name (outputs only; it appears when you point at the row). The device switcher tray icon can cycle through starred outputs.
 - a test button. On an output it plays a short chime on that device, even if it isn't the default. On a microphone it opens the mic until you click it again or close the panel, so its bar shows what it picks up. Nothing is recorded.
@@ -36,6 +36,8 @@ Turn on "Show a device switcher icon in the tray" to get a second tray icon with
 | Setting | What it does |
 | --- | --- |
 | Shortcut to open | Click it, then press the key or key combination you want. |
+| More shortcuts | Extra global shortcuts, none set by default. See below. |
+| Open on top of other windows | On by default. Turned off, other windows can cover SAM and it stays open when you click elsewhere; the shortcut brings it forward again. |
 | Start with Windows | Adds SAM to your user's startup programs (`HKCU\...\Run`). It starts hidden in the tray. |
 | Where the panel opens | Bottom right, above the tray, or the center of the screen, on the monitor your mouse is on. Or "Where I left it": drag the panel by its header and it opens in that spot from then on. If that spot's monitor is gone, it opens bottom right. |
 | Closing minimizes to tray | On by default: the X button and Alt+F4 hide the panel. Turn it off and they quit SAM. |
@@ -45,6 +47,18 @@ Turn on "Show a device switcher icon in the tray" to get a second tray icon with
 | Classic Sound control panel | The gear on a device opens the old Sound window (Playback or Recording tab) instead of Windows Settings. The old window can't jump to one device, so you pick it there. |
 | Show the profile buttons | On by default. Turn it off to hide A to E; the active profile and any app rules keep working. |
 | App rules | Pick a program (for example game.exe) and a profile. While that program runs, SAM switches to that profile. When it closes, the profile you had before comes back. If several rules match, the one highest in the list wins. |
+
+### More shortcuts
+
+"More shortcuts", next to the shortcut field, can set keys for:
+
+- muting all sound, and master volume up or down
+- muting the app in front, or turning it up or down
+- muting and unmuting chosen apps together
+- the next output, a specific output, muting the microphone, the next microphone, or a specific one
+- the next profile, or profile A to E
+
+Volume keys move 5% per press. "Next output" cycles the same devices as the switcher tray icon. A key that SAM takes no longer reaches games or other apps.
 
 ## How volumes are remembered
 
@@ -90,6 +104,7 @@ Tests: `cargo test`.
 - `src/audio.rs`: background thread that owns all Windows Core Audio objects, lists sessions and devices, restores saved volumes (`reconcile` holds the rules), and switches profiles for app rules.
 - `src/devices.rs`: lists output and input devices, sets the default device, enables and disables devices, switches microphone enhancements, runs the speaker and mic tests, and opens Windows sound settings.
 - `src/app.rs`: the egui panel, settings, global shortcut, and both tray icons.
+- `src/shortcuts.rs` and `src/app/shortcut_screen.rs`: what the extra shortcuts do, and the screen that records them.
 - `src/win.rs`: Win32 helpers for placing and focusing the window, app names and icons, and autostart.
 - `src/config.rs`: settings file and profiles.
 - `src/spatial.rs`: reads and sets the spatial sound format of an output device.
