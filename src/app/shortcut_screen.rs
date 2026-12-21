@@ -136,7 +136,7 @@ impl App {
         self.error = failed.or(self.error.take());
     }
 
-    /// Saves `spec` for `target`, unless SAM already uses it or Windows won't hand it over.
+    /// Saves `spec` for `target`, unless BVM already uses it or Windows won't hand it over.
     fn assign(&mut self, target: &Capture, spec: &str) -> Result<(), String> {
         let parsed: HotKey = spec.parse().map_err(|_| format!("\"{spec}\" can't be used as a shortcut."))?;
         let mut cfg = self.overlay.shared.config.lock().unwrap();
@@ -147,7 +147,7 @@ impl App {
             Capture::Apps(i) => Some(*i),
         };
         if *target != Capture::Open && same(&cfg.hotkey) {
-            return Err(format!("{} already opens SAM.", pretty(spec)));
+            return Err(format!("{} already opens BVM.", pretty(spec)));
         }
         if let Some((_, other)) = cfg.shortcuts.iter().enumerate().find(|(i, s)| Some(*i) != index && same(&s.keys)) {
             return Err(format!("{} is already used for: {}.", pretty(spec), label_of(&other.action)));

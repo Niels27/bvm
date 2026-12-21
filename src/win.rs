@@ -126,18 +126,18 @@ unsafe fn icon_to_rgba(icon: HICON) -> Option<IconRgba> {
 // ---- Launch at startup (HKCU Run key) ----
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("SAM");
+const RUN_VALUE: PCWSTR = w!("BVM");
 
-/// SAM used to start as "Earshot": if that startup entry exists, replace it with SAM's own.
+/// BVM used to start as "SAM": if that startup entry exists, replace it with BVM's own.
 pub fn migrate_autostart() {
-    let old = w!("Earshot");
+    let old = w!("SAM");
     let had_old = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, old, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS };
     if had_old {
         unsafe {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, old);
         }
         if let Err(e) = set_autostart(true) {
-            crate::log(&format!("moving startup entry from Earshot: {e}"));
+            crate::log(&format!("moving startup entry from SAM: {e}"));
         }
     }
 }
@@ -163,10 +163,10 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 
 // ---- Single instance ----
 
-/// Returns false if another SAM is already running. The mutex lives until the process exits.
+/// Returns false if another BVM is already running. The mutex lives until the process exits.
 pub fn claim_single_instance() -> bool {
     unsafe {
-        let r = CreateMutexW(None, false, w!("Local\\SAM.SingleInstance"));
+        let r = CreateMutexW(None, false, w!("Local\\BVM.SingleInstance"));
         r.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
     }
 }
@@ -336,7 +336,7 @@ pub fn windowed_apps() -> Vec<String> {
     names
 }
 
-/// Lowercase exe name of the app in front, unless it is SAM itself.
+/// Lowercase exe name of the app in front, unless it is BVM itself.
 pub fn foreground_exe() -> Option<String> {
     unsafe {
         let mut pid = 0u32;

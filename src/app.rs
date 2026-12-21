@@ -894,7 +894,7 @@ impl App {
         });
         let on_top = ui
             .checkbox(&mut cfg.always_on_top, "Open on top of other windows")
-            .on_hover_text("Turn off to let other windows cover SAM; it then stays open when you click elsewhere");
+            .on_hover_text("Turn off to let other windows cover BVM; it then stays open when you click elsewhere");
         if on_top.changed() {
             win::set_on_top(self.overlay.hwnd(), cfg.always_on_top);
         }
@@ -917,7 +917,7 @@ impl App {
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
             let check = ui.checkbox(&mut cfg.close_to_tray, "Closing minimizes to tray");
-            if check.on_hover_text("Turn off to quit SAM when you close it").changed() {
+            if check.on_hover_text("Turn off to quit BVM when you close it").changed() {
                 config::save(&cfg);
             }
         }
@@ -926,7 +926,7 @@ impl App {
         ui.horizontal(|ui| {
             updates::footer(ui, &self.overlay);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let quit_button = egui::Button::new(RichText::new("Quit SAM").size(12.0).color(Color32::WHITE))
+                let quit_button = egui::Button::new(RichText::new("Quit BVM").size(12.0).color(Color32::WHITE))
                     .fill(Color32::from_rgb(122, 56, 60));
                 // add_sized centres the text; a min_size alone would push it to the layout's right.
                 if ui.add_sized([78.0, 24.0], quit_button).clicked() {
@@ -1179,7 +1179,7 @@ impl eframe::App for App {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit SAM" };
+                        let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit BVM" };
                         if close_button(ui).on_hover_text(close_tip).clicked() {
                             self.close();
                         }
@@ -1269,10 +1269,10 @@ impl eframe::App for App {
     }
 }
 
-/// Debug builds only: SAM_DEBUG_PIN keeps the panel open when it loses focus (for screenshots);
+/// Debug builds only: BVM_DEBUG_PIN keeps the panel open when it loses focus (for screenshots);
 /// the value "settings" also opens it on the settings page.
 fn debug_pin() -> Option<String> {
-    if cfg!(debug_assertions) { std::env::var("SAM_DEBUG_PIN").ok() } else { None }
+    if cfg!(debug_assertions) { std::env::var("BVM_DEBUG_PIN").ok() } else { None }
 }
 
 // ---- Widgets ----
@@ -1598,7 +1598,7 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
     let menu = main_menu(&overlay);
     let tray = TrayIconBuilder::new()
         .with_id(MAIN_TRAY)
-        .with_tooltip("SAM")
+        .with_tooltip(crate::TITLE)
         .with_icon(tray_icon(overlay.shared.config.lock().unwrap().classic_tray_icon).ok_or("no tray icon available")?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -1647,8 +1647,8 @@ fn quit(shared: &Shared) -> ! {
     std::process::exit(0);
 }
 
-const MAIN_TRAY: &str = "sam";
-const SWITCHER_TRAY: &str = "sam-switcher";
+const MAIN_TRAY: &str = "bvm";
+const SWITCHER_TRAY: &str = "bvm-switcher";
 /// Menu item ids for devices are this prefix plus the endpoint id.
 const DEVICE_ITEM: &str = "device|";
 
@@ -1657,7 +1657,7 @@ const SETTINGS_ITEM: &str = "settings";
 const QUIT_ITEM: &str = "quit";
 const UPDATE_ITEM: &str = "update";
 
-/// SAM's own tray menu: the starred outputs sit between Open and Settings.
+/// BVM's own tray menu: the starred outputs sit between Open and Settings.
 fn main_menu(overlay: &Overlay) -> Menu {
     let shared = &overlay.shared;
     let favorites = shared.config.lock().unwrap().favorite_devices.clone();
@@ -1715,8 +1715,8 @@ fn set_switcher(overlay: &Overlay, on: bool) {
 fn switcher_tooltip(shared: &Shared) -> String {
     let snap = shared.snapshot.lock().unwrap();
     match snap.devices.iter().find(|d| d.default && !d.input) {
-        Some(d) => format!("SAM: {}", d.name),
-        None => "SAM device switcher".into(),
+        Some(d) => format!("{}: {}", crate::TITLE, d.name),
+        None => format!("{} device switcher", crate::TITLE),
     }
 }
 
@@ -1749,7 +1749,7 @@ fn cycle_output(overlay: &Overlay) {
         let _ = overlay.tx.send(Cmd::SetDefault(next));
         SWITCHER.with(|t| {
             if let Some(tray) = t.borrow().as_ref() {
-                let _ = tray.set_tooltip(Some(format!("SAM: {name}")));
+                let _ = tray.set_tooltip(Some(format!("{}: {name}", crate::TITLE)));
             }
         });
     }
@@ -1890,7 +1890,7 @@ fn style(ctx: &egui::Context) {
     });
 }
 
-/// The tray icon: the SAM logo embedded in the exe, or the speaker Windows uses for its own volume icon.
+/// The tray icon: the BVM logo embedded in the exe, or the speaker Windows uses for its own volume icon.
 fn tray_icon(classic: bool) -> Option<Icon> {
     let size = win::small_icon_size();
     let classic = classic.then(|| win::classic_volume_icon(size)).flatten().map(|h| Icon::from_handle(h.0 as isize));

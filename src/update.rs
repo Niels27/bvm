@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
-const REPO: &str = "Niels27/sam";
-const ASSET: &str = "SAM.exe";
+const REPO: &str = "Niels27/bvm";
+const ASSET: &str = "BVM.exe";
 /// Release notes containing this line make the app prompt users; other releases only show in the menus.
 const IMPORTANT_MARKER: &str = "<!-- important -->";
 const MAX_JSON: usize = 1_000_000;
@@ -43,7 +43,7 @@ pub fn current() -> &'static str {
 
 fn state_path() -> PathBuf {
     let name = if cfg!(debug_assertions) { "update-dev.json" } else { "update.json" };
-    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("SAM").join(name)
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("BVM").join(name)
 }
 
 pub fn load_state() -> State {
@@ -254,7 +254,7 @@ fn http_get(url: &str, max: usize) -> Result<Vec<u8>, String> {
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
     let fail = |what: &str| format!("{what} failed for {host} (error {}).", std::io::Error::last_os_error());
     unsafe {
-        let agent = wide(&format!("SAM/{}", current()));
+        let agent = wide(&format!("BVM/{}", current()));
         let session = Handle(WinHttpOpen(agent.as_ptr(), 4, std::ptr::null(), std::ptr::null(), 0)); // automatic proxy
         if session.0.is_null() {
             return Err(fail("Starting WinHTTP"));
@@ -298,37 +298,37 @@ fn http_get(url: &str, max: usize) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
-    const DL: &str = "https://github.com/Niels27/sam/releases/download/v1.3.0/";
+    const DL: &str = "https://github.com/Niels27/bvm/releases/download/v1.3.0/";
 
     fn json(tag: &str, body: &str, exe_url: &str) -> String {
         serde_json::json!({ "tag_name": tag, "body": body, "assets": [
-            { "name": "SAM.exe", "browser_download_url": exe_url },
+            { "name": "BVM.exe", "browser_download_url": exe_url },
             { "name": "SHA256SUMS.txt", "browser_download_url": format!("{DL}SHA256SUMS.txt") } ] })
         .to_string()
     }
 
     #[test]
     fn newer_release_is_found_and_marked() {
-        let r = parse_release(&json("v1.3.0", "notes\n<!-- important -->", &format!("{DL}SAM.exe")), "1.2.0").unwrap().unwrap();
+        let r = parse_release(&json("v1.3.0", "notes\n<!-- important -->", &format!("{DL}BVM.exe")), "1.2.0").unwrap().unwrap();
         assert_eq!(r.version, "1.3.0");
         assert!(r.important);
-        assert_eq!(r.page, "https://github.com/Niels27/sam/releases/tag/v1.3.0");
-        assert!(!parse_release(&json("v1.3.0", "notes", &format!("{DL}SAM.exe")), "1.2.0").unwrap().unwrap().important);
+        assert_eq!(r.page, "https://github.com/Niels27/bvm/releases/tag/v1.3.0");
+        assert!(!parse_release(&json("v1.3.0", "notes", &format!("{DL}BVM.exe")), "1.2.0").unwrap().unwrap().important);
     }
 
     #[test]
     fn same_or_older_is_not_an_update() {
-        assert_eq!(parse_release(&json("v1.2.0", "", &format!("{DL}SAM.exe")), "1.2.0").unwrap(), None);
-        assert_eq!(parse_release(&json("v1.10.0", "", &format!("{DL}SAM.exe")), "1.9.9").unwrap().unwrap().version, "1.10.0");
-        assert_eq!(parse_release(&json("v0.9.0", "", &format!("{DL}SAM.exe")), "1.2.0").unwrap(), None);
+        assert_eq!(parse_release(&json("v1.2.0", "", &format!("{DL}BVM.exe")), "1.2.0").unwrap(), None);
+        assert_eq!(parse_release(&json("v1.10.0", "", &format!("{DL}BVM.exe")), "1.9.9").unwrap().unwrap().version, "1.10.0");
+        assert_eq!(parse_release(&json("v0.9.0", "", &format!("{DL}BVM.exe")), "1.2.0").unwrap(), None);
     }
 
     #[test]
     fn bad_tags_and_foreign_downloads_are_refused() {
-        assert!(parse_release(&json("1.3.0", "", &format!("{DL}SAM.exe")), "1.2.0").is_err());
-        assert!(parse_release(&json("v1.3", "", &format!("{DL}SAM.exe")), "1.2.0").is_err());
-        assert!(parse_release(&json("v1.3.0-beta", "", &format!("{DL}SAM.exe")), "1.2.0").is_err());
-        assert!(parse_release(&json("v1.3.0", "", "https://example.com/SAM.exe"), "1.2.0").is_err());
+        assert!(parse_release(&json("1.3.0", "", &format!("{DL}BVM.exe")), "1.2.0").is_err());
+        assert!(parse_release(&json("v1.3", "", &format!("{DL}BVM.exe")), "1.2.0").is_err());
+        assert!(parse_release(&json("v1.3.0-beta", "", &format!("{DL}BVM.exe")), "1.2.0").is_err());
+        assert!(parse_release(&json("v1.3.0", "", "https://example.com/BVM.exe"), "1.2.0").is_err());
     }
 
     #[test]
@@ -344,9 +344,9 @@ mod tests {
     #[test]
     fn checksum_lines_are_read() {
         let h = "d791f40df823a03733a9d420fd6d76459dce12f7a9fe46b8e3b34552b40064bd";
-        assert_eq!(expected_hash(&format!("{h}  SAM.exe\r\n"), "SAM.exe").unwrap(), h);
-        assert_eq!(expected_hash(&format!("{}  *SAM.exe\n", h.to_uppercase()), "SAM.exe").unwrap(), h);
-        assert!(expected_hash(&format!("{h}  Other.exe\n"), "SAM.exe").is_err());
+        assert_eq!(expected_hash(&format!("{h}  BVM.exe\r\n"), "BVM.exe").unwrap(), h);
+        assert_eq!(expected_hash(&format!("{}  *BVM.exe\n", h.to_uppercase()), "BVM.exe").unwrap(), h);
+        assert!(expected_hash(&format!("{h}  Other.exe\n"), "BVM.exe").is_err());
     }
 
     #[test]
@@ -356,9 +356,9 @@ mod tests {
 
     #[test]
     fn install_swaps_and_cleans_up() {
-        let dir = std::env::temp_dir().join(format!("sam-update-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bvm-update-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("SAM.exe");
+        let exe = dir.join("BVM.exe");
         std::fs::write(&exe, b"old").unwrap();
         let new = with_suffix(&exe, "new");
         std::fs::write(&new, b"new").unwrap();

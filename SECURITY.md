@@ -3,14 +3,14 @@
 ## Reporting a vulnerability
 
 Please report it privately through
-[GitHub's report form](https://github.com/Niels27/sam/security/advisories/new), not in a public issue.
+[GitHub's report form](https://github.com/Niels27/bvm/security/advisories/new), not in a public issue.
 Include the version, what happens, and the steps to reproduce it.
 
 Only the latest release gets fixes.
 
 ## Scope
 
-- A settings file that makes SAM run code, load files or write outside the places listed under "Security and
+- A settings file that makes BVM run code, load files or write outside the places listed under "Security and
   privacy" in the [README](README.md#security-and-privacy).
-- Any network request made by SAM other than the update check and download.
+- Any network request made by BVM other than the update check and download.
 - A release file that does not match its attestation or `SHA256SUMS.txt`.

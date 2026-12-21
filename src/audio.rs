@@ -460,7 +460,7 @@ fn read_session(
             (SYSTEM_KEY.to_string(), None)
         } else {
             let pid = s2.GetProcessId().ok()?;
-            // SAM's own test sounds give it a session; it is the mixer, not one of the apps.
+            // BVM's own test sounds give it a session; it is the mixer, not one of the apps.
             if pid == std::process::id() {
                 return None;
             }
@@ -586,7 +586,7 @@ fn snapshot(
     Snapshot { master, apps, profile: cfg.profile, mic_test, devices: devices.to_vec() }
 }
 
-/// Apps SAM knows that are running but silent. Windows drops their audio session (Teams does so
+/// Apps BVM knows that are running but silent. Windows drops their audio session (Teams does so
 /// between calls), yet their volume should stay visible and adjustable.
 fn idle_apps(shared: &Shared, live: &[Live], names: &mut HashMap<String, String>) -> Vec<String> {
     let running = win::running();
@@ -595,8 +595,8 @@ fn idle_apps(shared: &Shared, live: &[Live], names: &mut HashMap<String, String>
     saved.dedup();
     let mut idle = Vec::new();
     for key in saved {
-        // msedgewebview2.exe is only a helper; it was saved before SAM credited its host app.
-        if key == "msedgewebview2.exe" || key == "sam.exe" || live.iter().any(|l| l.key == key) {
+        // msedgewebview2.exe is only a helper; it was saved before BVM credited its host app.
+        if key == "msedgewebview2.exe" || key == "bvm.exe" || live.iter().any(|l| l.key == key) {
             continue;
         }
         let Some(&pid) = running.get(&key) else { continue };

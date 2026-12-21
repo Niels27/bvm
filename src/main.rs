@@ -14,9 +14,12 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Appends a line to %APPDATA%\SAM\sam.log (trimmed when it passes 256 KB).
+/// The full name, for the window, tray tooltips and the exe's description.
+pub const TITLE: &str = "BVM - Better Volume Mixer";
+
+/// Appends a line to %APPDATA%\BVM\bvm.log (trimmed when it passes 256 KB).
 pub fn log(msg: &str) {
-    let path = config::dir().join("sam.log");
+    let path = config::dir().join("bvm.log");
     let _ = std::fs::create_dir_all(config::dir());
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
         let _ = std::fs::remove_file(&path);
@@ -42,7 +45,7 @@ fn main() {
     if let Ok(exe) = std::env::current_exe() {
         update::clean_up(&exe);
     }
-    config::migrate_from_earshot();
+    config::migrate_from_sam();
     win::migrate_autostart();
 
     let shared = Arc::new(audio::Shared {
@@ -59,7 +62,7 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("SAM")
+            .with_title(TITLE)
             .with_decorations(false)
             .with_taskbar(false)
             .with_always_on_top()
@@ -72,7 +75,7 @@ fn main() {
     };
     let app_shared = shared.clone();
     let result = eframe::run_native(
-        "SAM",
+        TITLE,
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, app_shared, tx, start_visible)?))),
     );

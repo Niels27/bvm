@@ -107,11 +107,11 @@ pub fn install(overlay: &Arc<Overlay>) {
             }
             Err(update::DownloadError::NotWritable) => {
                 update::open_page(&release.page);
-                Some("SAM's folder is read-only; download the new version from the page that opened.".to_string())
+                Some("BVM's folder is read-only; download the new version from the page that opened.".to_string())
             }
             Err(update::DownloadError::Other(e)) => {
                 crate::log(&format!("downloading the update: {e}"));
-                Some("The update couldn't be downloaded. Details are in sam.log.".to_string())
+                Some("The update couldn't be downloaded. Details are in bvm.log.".to_string())
             }
         };
         *overlay.updates.status.lock().unwrap() = status;

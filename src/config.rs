@@ -1,4 +1,4 @@
-//! Settings, profiles and saved per-app volumes, stored as JSON in %APPDATA%\SAM.
+//! Settings, profiles and saved per-app volumes, stored as JSON in %APPDATA%\BVM.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -94,9 +94,9 @@ pub struct Config {
     pub move_cursor: bool,
     pub snap_to: SnapTarget,
     pub hide_profiles: bool,
-    /// Show the Windows speaker icon in the tray instead of the SAM logo.
+    /// Show the Windows speaker icon in the tray instead of the BVM logo.
     pub classic_tray_icon: bool,
-    /// The X button and Alt+F4 hide the panel to the tray; off means they quit SAM.
+    /// The X button and Alt+F4 hide the panel to the tray; off means they quit BVM.
     pub close_to_tray: bool,
     /// Endpoint ids of starred devices; the switcher tray icon cycles through these outputs.
     pub favorite_devices: Vec<String>,
@@ -219,20 +219,20 @@ pub fn reorder(order: &mut Vec<String>, current: &[String], key: &str, before: O
 
 pub fn dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("SAM")
+    base.join("BVM")
 }
 
-/// SAM used to be called Earshot: carry its settings and saved volumes over once. The old folder is left alone.
-pub fn migrate_from_earshot() {
+/// BVM used to be called SAM: carry its settings and saved volumes over once. The old folder is left alone.
+pub fn migrate_from_sam() {
     let new = path();
-    let Some(base) = dir().parent().map(|p| p.join("Earshot").join("config.json")) else { return };
+    let Some(base) = dir().parent().map(|p| p.join("SAM").join("config.json")) else { return };
     if new.exists() || !base.exists() {
         return;
     }
     let _ = std::fs::create_dir_all(dir());
     match std::fs::copy(&base, &new) {
-        Ok(_) => crate::log("copied settings from Earshot"),
-        Err(e) => crate::log(&format!("copying Earshot settings: {e}")),
+        Ok(_) => crate::log("copied settings from SAM"),
+        Err(e) => crate::log(&format!("copying SAM settings: {e}")),
     }
 }
 

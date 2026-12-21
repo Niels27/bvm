@@ -1,5 +1,5 @@
 param([string]$Out, [string]$PreviewDir, [switch]$Tray, [switch]$Switch)
-# Draws the SAM slider-stack logo at every icon size and writes a PNG-compressed .ico.
+# Draws the BVM slider-stack logo at every icon size and writes a PNG-compressed .ico.
 # -Tray draws the tray variant: no tile and bars edge to edge, so it is as big as other tray icons.
 # -Switch draws the device-switcher tray icon: two opposing arrows.
 Add-Type -AssemblyName System.Drawing

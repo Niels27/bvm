@@ -26,19 +26,19 @@ jobs:
         run: |
           cargo build --release --locked
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/sam.exe dist/SAM.exe
+          Copy-Item target/release/bvm.exe dist/BVM.exe
           Get-FileHash dist/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SAM
+          name: BVM
           path: dist/
 
       # Signed proof that the exe was built from this commit, for `gh attestation verify`.
       - uses: actions/attest@v4
         if: startsWith(github.ref, 'refs/tags/v')
         with:
-          subject-path: dist/SAM.exe
+          subject-path: dist/BVM.exe
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -54,4 +54,4 @@ jobs:
             $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$($ref.object.sha)" | ConvertFrom-Json
             if ($tag.message -match '(?im)^important\s*$') { $notes = '--notes', '<!-- important -->' }
           }
-          gh release create $env:GITHUB_REF_NAME dist/SAM.exe dist/SHA256SUMS.txt --generate-notes @notes
+          gh release create $env:GITHUB_REF_NAME dist/BVM.exe dist/SHA256SUMS.txt --generate-notes @notes

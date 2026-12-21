@@ -1,11 +1,11 @@
-# SAM (Smart Audio Manager)
+# BVM - Better Volume Mixer
 
-[![build](https://github.com/Niels27/sam/actions/workflows/build.yml/badge.svg)](https://github.com/Niels27/sam/actions/workflows/build.yml)
-[![codeql](https://github.com/Niels27/sam/actions/workflows/codeql.yml/badge.svg)](https://github.com/Niels27/sam/actions/workflows/codeql.yml)
+[![build](https://github.com/Niels27/bvm/actions/workflows/build.yml/badge.svg)](https://github.com/Niels27/bvm/actions/workflows/build.yml)
+[![codeql](https://github.com/Niels27/bvm/actions/workflows/codeql.yml/badge.svg)](https://github.com/Niels27/bvm/actions/workflows/codeql.yml)
 
 Set every app's volume, switch speakers and microphones and mute anything with one key, from a panel that opens over whatever you're doing.
 
-SAM is a Windows tray app for people who change audio settings often and don't want to leave a game or a call to do it. It remembers each app's volume itself and applies it again when the app comes back, including after a reboot. It is a mixer and device switcher; it has no equalizer, effects or recording.
+BVM is a Windows tray app for people who change audio settings often and don't want to leave a game or a call to do it. It remembers each app's volume itself and applies it again when the app comes back, including after a reboot. It is a mixer and device switcher; it has no equalizer, effects or recording.
 
 | Volume | Devices |
 | --- | --- |
@@ -53,17 +53,17 @@ Ctrl + Alt + V opens the panel; you can change it. Other shortcuts are unset unt
 - next output, a specific output, mute the microphone, next or specific microphone
 - next profile, or profile A to E
 
-A key that SAM takes no longer reaches games or other apps. Volume keys move 5% per press.
+A key that BVM takes no longer reaches games or other apps. Volume keys move 5% per press.
 
 ## Download
 
-Get `SAM.exe` from the [Releases](../../releases) page. It is a single exe with no installer, for 64-bit Windows 10 and 11.
+Get `BVM.exe` from the [Releases](../../releases) page. It is a single exe with no installer, for 64-bit Windows 10 and 11.
 
 The exe is not code-signed, so Windows SmartScreen may show a warning on first run. See [Security and privacy](#security-and-privacy) for how to verify a download.
 
 ## Getting started
 
-1. Put `SAM.exe` in a folder where it can stay, and run it.
+1. Put `BVM.exe` in a folder where it can stay, and run it.
 2. Press Ctrl + Alt + V, or left-click the tray icon.
 3. In Settings (the gear), turn on Start with Windows if you want it running after a reboot.
 
@@ -71,35 +71,35 @@ Esc, the X button or a click outside the panel closes it. Drag the top of the pa
 
 ## How it works
 
-SAM uses the Windows Core Audio interfaces for volumes, meters and mute. When an app starts playing again, SAM applies the saved volume and keeps applying it for 8 seconds, because many apps reset their own volume while loading. Changes made elsewhere, such as in the Windows mixer, are saved too. Master and device volumes are left to Windows, which already remembers them.
+BVM uses the Windows Core Audio interfaces for volumes, meters and mute. When an app starts playing again, BVM applies the saved volume and keeps applying it for 8 seconds, because many apps reset their own volume while loading. Changes made elsewhere, such as in the Windows mixer, are saved too. Master and device volumes are left to Windows, which already remembers them.
 
-Settings and volumes are stored in `%APPDATA%\SAM\config.json`, keyed by executable name.
+Settings and volumes are stored in `%APPDATA%\BVM\config.json`, keyed by executable name.
 
 ## Limits
 
 - A game in exclusive fullscreen cannot be drawn over. Borderless or windowed fullscreen works.
-- Switching the default device, and enabling or disabling devices, use an undocumented Windows interface, as other audio switchers do. A Windows update could break it; SAM shows a message if a switch fails.
+- Switching the default device, and enabling or disabling devices, use an undocumented Windows interface, as other audio switchers do. A Windows update could break it; BVM shows a message if a switch fails.
 
 ## Security and privacy
 
-- Network: no telemetry. Once a day, and when you click Check for updates, SAM asks `api.github.com` for the latest release of this repository. When you install an update it downloads `SAM.exe` and `SHA256SUMS.txt` from this repository's release. Turn off Check for updates daily in Settings to stop the daily request.
+- Network: no telemetry. Once a day, and when you click Check for updates, BVM asks `api.github.com` for the latest release of this repository. When you install an update it downloads `BVM.exe` and `SHA256SUMS.txt` from this repository's release. Turn off Check for updates daily in Settings to stop the daily request.
 - Permissions: runs without admin rights.
-- Files: settings, the update check's state and `sam.log` in `%APPDATA%\SAM`. Start with Windows adds a per-user startup entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- Files: settings, the update check's state and `bvm.log` in `%APPDATA%\BVM`. Start with Windows adds a per-user startup entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 - Microphone: opened only while you run a mic test. Nothing is recorded or sent.
-- Processes: SAM reads the names of running programs, to list apps, apply profile rules and find the app in front.
-- Keyboard: SAM registers only the shortcuts you set, with Windows' hotkey function. It does not monitor your typing.
+- Processes: BVM reads the names of running programs, to list apps, apply profile rules and find the app in front.
+- Keyboard: BVM registers only the shortcuts you set, with Windows' hotkey function. It does not monitor your typing.
 
 Releases are built by GitHub Actions from this repository. To verify a download, compare its hash with `SHA256SUMS.txt`, or check the build attestation with the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify SAM.exe --repo Niels27/sam
+gh attestation verify BVM.exe --repo Niels27/bvm
 ```
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Uninstall
 
-Turn off Start with Windows, quit SAM from the tray menu and delete the exe. Delete `%APPDATA%\SAM` to remove the settings.
+Turn off Start with Windows, quit BVM from the tray menu and delete the exe. Delete `%APPDATA%\BVM` to remove the settings.
 
 ## Building
 
@@ -110,7 +110,7 @@ cargo test
 cargo build --release
 ```
 
-`install.ps1` copies the built exe to `%LOCALAPPDATA%\Programs\SAM` and starts it. If linking fails with `LNK1104`, set `CARGO_TARGET_DIR` to a short folder such as `C:\sam-target`.
+`install.ps1` copies the built exe to `%LOCALAPPDATA%\Programs\BVM` and starts it. If linking fails with `LNK1104`, set `CARGO_TARGET_DIR` to a short folder such as `C:\bvm-target`.
 
 To release, tag the commit `vX.Y.Z` and push the tag. Tag with `git tag -a vX.Y.Z -m important` for security or data-loss fixes; users then get a prompt.
 
