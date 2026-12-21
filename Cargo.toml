@@ -1,7 +1,10 @@
 [package]
 name = "sam"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
+description = "Volume mixer and audio device switcher for Windows"
+license = "MIT"
+repository = "https://github.com/Niels27/sam"
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }

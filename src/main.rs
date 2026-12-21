@@ -7,6 +7,7 @@ mod config;
 mod devices;
 mod shortcuts;
 mod spatial;
+mod update;
 mod win;
 
 use std::io::Write;
@@ -29,10 +30,18 @@ pub fn log(msg: &str) {
 }
 
 fn main() {
+    // Started by an update: let the old version finish closing before claiming the single instance.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = args.iter().position(|a| a == update::AFTER_UPDATE_ARG).and_then(|i| args.get(i + 1)?.parse().ok()) {
+        update::wait_for_exit(pid);
+    }
     if !win::claim_single_instance() {
         return; // shortcut: a second launch just exits; it could signal the running one to open instead.
     }
     let start_visible = !std::env::args().any(|a| a == "--hidden");
+    if let Ok(exe) = std::env::current_exe() {
+        update::clean_up(&exe);
+    }
     config::migrate_from_earshot();
     win::migrate_autostart();
 

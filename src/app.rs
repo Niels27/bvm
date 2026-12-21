@@ -1,6 +1,7 @@
 //! The overlay panel: profile bar, mixer, settings, global shortcut and tray icon.
 
 mod shortcut_screen;
+mod updates;
 use shortcut_screen::Capture;
 
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
@@ -33,7 +34,7 @@ const TEXT: Color32 = Color32::from_rgb(222, 222, 228);
 const TEXT_DIM: Color32 = Color32::from_rgb(141, 141, 150);
 const DANGER: Color32 = Color32::from_rgb(255, 122, 110);
 const MAX_BODY_HEIGHT: f32 = 504.0;
-const SETTINGS_BODY_HEIGHT: f32 = 660.0;
+const SETTINGS_BODY_HEIGHT: f32 = 700.0;
 /// Seconds for a bar to glide to a new value (profile switch, outside change).
 const GLIDE: f32 = 0.18;
 
@@ -53,6 +54,7 @@ struct Overlay {
     height_bits: AtomicU32,
     just_shown: AtomicBool,
     open_settings: AtomicBool,
+    updates: updates::Updates,
     /// Switch to the Devices tab on the next frame, and whether it is the screen showing now.
     open_devices: AtomicBool,
     on_devices: AtomicBool,
@@ -215,6 +217,7 @@ impl App {
             height_bits: AtomicU32::new(300f32.to_bits()),
             just_shown: AtomicBool::new(false),
             open_settings: AtomicBool::new(false),
+            updates: updates::Updates::new(),
             open_devices: AtomicBool::new(false),
             on_devices: AtomicBool::new(false),
             came_from: Default::default(),
@@ -284,6 +287,7 @@ impl App {
         if overlay.shared.config.lock().unwrap().switcher_tray {
             set_switcher(&overlay, true);
         }
+        updates::start(overlay.clone());
         build_tray(overlay)?;
         Ok(app)
     }
@@ -917,15 +921,19 @@ impl App {
                 config::save(&cfg);
             }
         }
+        updates::settings(ui, &self.overlay);
         ui.add_space(4.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            let quit_button = egui::Button::new(RichText::new("Quit SAM").size(12.0).color(Color32::WHITE))
-                .fill(Color32::from_rgb(122, 56, 60));
-            // add_sized centres the text; a min_size alone would push it to the layout's right.
-            if ui.add_sized([78.0, 24.0], quit_button).clicked() {
-                self.overlay.remember_position();
-                quit(&self.overlay.shared);
-            }
+        ui.horizontal(|ui| {
+            updates::footer(ui, &self.overlay);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let quit_button = egui::Button::new(RichText::new("Quit SAM").size(12.0).color(Color32::WHITE))
+                    .fill(Color32::from_rgb(122, 56, 60));
+                // add_sized centres the text; a min_size alone would push it to the layout's right.
+                if ui.add_sized([78.0, 24.0], quit_button).clicked() {
+                    self.overlay.remember_position();
+                    quit(&self.overlay.shared);
+                }
+            });
         });
     }
 
@@ -1102,6 +1110,7 @@ impl eframe::App for App {
             self.had_focus = false;
             self.windowed_apps = None;
         }
+        updates::apply(&self.overlay);
         if let Some(n) = self.overlay.shared.notice.lock().unwrap().take() {
             self.error = Some(n);
         }
@@ -1175,7 +1184,12 @@ impl eframe::App for App {
                             self.close();
                         }
                         let (icon, tip) = if self.settings_open { ("Go back", "Back") } else { ("⚙", "Settings") };
-                        if ui.add(header_button(icon, 15.0)).on_hover_text(tip).clicked() {
+                        let gear = ui.add(header_button(icon, 15.0)).on_hover_text(tip);
+                    if !self.settings_open && self.overlay.updates.available().is_some() {
+                        // A dot on the gear says there is a newer version.
+                        ui.painter().circle_filled(gear.rect.right_top() + Vec2::new(-6.0, 6.0), 3.0, ACCENT);
+                    }
+                    if gear.clicked() {
                             self.cancel_capture();
                             if self.shortcuts_open {
                             self.shortcuts_open = false;
@@ -1198,6 +1212,7 @@ impl eframe::App for App {
                 snap.apps.iter().any(|a| cfg.hidden_apps.contains(&a.key))
             };
             ui.add_space(if hidden_line { 9.0 } else if self.settings_open { 15.0 } else { 18.0 });
+            updates::prompt(ui, &self.overlay);
             let view = (self.settings_open, self.shortcuts_open, self.devices_tab);
             if view != self.error_view {
                 self.error_view = view;
@@ -1580,7 +1595,7 @@ fn valid_exe(input: &str) -> Option<String> {
 }
 
 fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let menu = main_menu(&overlay.shared);
+    let menu = main_menu(&overlay);
     let tray = TrayIconBuilder::new()
         .with_id(MAIN_TRAY)
         .with_tooltip("SAM")
@@ -1599,7 +1614,7 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
         TrayIconEvent::Enter { id, .. } if id.as_ref() == SWITCHER_TRAY => refresh_switcher(&ov.shared),
         TrayIconEvent::Enter { id, .. } if id.as_ref() == MAIN_TRAY => TRAY.with(|t| {
             if let Some(tray) = t.borrow().as_ref() {
-                tray.set_menu(Some(Box::new(main_menu(&ov.shared))));
+                tray.set_menu(Some(Box::new(main_menu(&ov))));
             }
         }),
         _ => {}
@@ -1613,6 +1628,10 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
         } else if e.id == SETTINGS_ITEM {
             overlay.open_settings.store(true, Ordering::Relaxed);
             overlay.show(false);
+        } else if e.id == UPDATE_ITEM {
+            overlay.open_settings.store(true, Ordering::Relaxed);
+            overlay.show(false);
+            updates::install(&overlay);
         } else if e.id == QUIT_ITEM {
             overlay.remember_position();
             quit(&overlay.shared);
@@ -1636,9 +1655,11 @@ const DEVICE_ITEM: &str = "device|";
 const OPEN_ITEM: &str = "open";
 const SETTINGS_ITEM: &str = "settings";
 const QUIT_ITEM: &str = "quit";
+const UPDATE_ITEM: &str = "update";
 
 /// SAM's own tray menu: the starred outputs sit between Open and Settings.
-fn main_menu(shared: &Shared) -> Menu {
+fn main_menu(overlay: &Overlay) -> Menu {
+    let shared = &overlay.shared;
     let favorites = shared.config.lock().unwrap().favorite_devices.clone();
     let devices = shared.snapshot.lock().unwrap().devices.clone();
     let menu = Menu::new();
@@ -1653,6 +1674,10 @@ fn main_menu(shared: &Shared) -> Menu {
         let _ = menu.append(&item);
     }
     let _ = menu.append(&PredefinedMenuItem::separator());
+    if let Some(r) = overlay.updates.available() {
+        let label = format!("Update to version {}", r.version);
+        let _ = menu.append(&MenuItem::with_id(UPDATE_ITEM, label, true, None));
+    }
     let _ = menu.append(&MenuItem::with_id(SETTINGS_ITEM, "Settings", true, None));
     let _ = menu.append(&MenuItem::with_id(QUIT_ITEM, "Quit", true, None));
     menu
