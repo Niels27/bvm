@@ -3,7 +3,7 @@
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
 use crate::devices::{self, DeviceRow};
 use crate::spatial;
-use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget};
+use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget, SwitchMode};
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 use global_hotkey::hotkey::HotKey;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::HWND;
 
@@ -444,9 +444,16 @@ impl App {
                 ui.add_space((slider_y - ICON / 2.0 - ui.cursor().top()).max(0.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                            let star_tip = if favorite { "Starred: the switcher tray icon cycles through starred outputs" } else { "Star" };
-                            star = icon_button(ui, star_tip, |p, c, color| paint_star(p, c, if favorite { ACCENT } else { color }, favorite))
+                            // Only outputs can be starred; microphones keep the slot empty so rows line up.
+                            if d.input {
+                                ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+                            } else {
+                                let star_tip = if favorite { "Starred for the switcher tray icon" } else { "Star" };
+                                star = icon_button(ui, star_tip, |p, c, color| {
+                                    paint_star(p, c, if favorite { ACCENT } else { color }, favorite)
+                                })
                                 .clicked();
+                            }
                             if d.input {
                                 let tip = if testing { "Stop the mic test" } else { "Test: speak and watch the bar" };
                                 if icon_button(ui, tip, |p, c, color| paint_mic_test(p, c, if testing { ACCENT } else { color })).clicked() {
@@ -587,11 +594,39 @@ impl App {
 
         heading(ui, "Devices");
         {
+            let outputs: Vec<DeviceRow> = {
+                let snap = self.overlay.shared.snapshot.lock().unwrap();
+                snap.devices.iter().filter(|d| !d.input && d.enabled).cloned().collect()
+            };
             let mut cfg = self.overlay.shared.config.lock().unwrap();
             let before = cfg.clone();
             ui.checkbox(&mut cfg.switcher_tray, "Show a device switcher icon in the tray").on_hover_text(
-                "Left-click it to switch to the next starred output; right-click it to pick any device",
+                "Left-click it to switch output; right-click it to pick one",
             );
+            if cfg.switcher_tray {
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(RichText::new("Click cycles").color(TEXT_DIM));
+                    ui.radio_value(&mut cfg.switch_mode, SwitchMode::Favorites, "Favorites")
+                        .on_hover_text("The outputs you starred on the Devices tab");
+                    ui.radio_value(&mut cfg.switch_mode, SwitchMode::All, "All devices");
+                    let custom = ui.radio_value(&mut cfg.switch_mode, SwitchMode::Custom, "Custom")
+                        .on_hover_text("Pick which outputs");
+                    egui::Popup::menu(&custom).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        ui.label(RichText::new("Outputs to cycle through").size(12.0).color(TEXT_DIM));
+                        for d in &outputs {
+                            let mut on = cfg.switch_custom.contains(&d.id);
+                            if ui.checkbox(&mut on, &d.name).changed() {
+                                if on {
+                                    cfg.switch_custom.push(d.id.clone());
+                                } else {
+                                    cfg.switch_custom.retain(|id| id != &d.id);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
             ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel");
             if *cfg != before {
                 let on = cfg.switcher_tray;
@@ -655,8 +690,8 @@ impl App {
 
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
-            let label = if cfg.close_to_tray { "Closing minimizes to tray" } else { "Closing quits SAM" };
-            if ui.checkbox(&mut cfg.close_to_tray, label).changed() {
+            let check = ui.checkbox(&mut cfg.close_to_tray, "Closing minimizes to tray");
+            if check.on_hover_text("Turn off to quit SAM when you close it").changed() {
                 config::save(&cfg);
             }
         }
@@ -1319,19 +1354,13 @@ fn switcher_tooltip(shared: &Shared) -> String {
     }
 }
 
-/// Outputs then inputs, the defaults ticked; clicking one makes it the default.
+/// The outputs, the default ticked; clicking one makes it the default.
 fn device_menu(shared: &Shared) -> Menu {
     let menu = Menu::new();
     let devices = shared.snapshot.lock().unwrap().devices.clone();
-    for (input, title) in [(false, "Output"), (true, "Input")] {
-        if input {
-            let _ = menu.append(&PredefinedMenuItem::separator());
-        }
-        let _ = menu.append(&MenuItem::new(title, false, None));
-        for d in devices.iter().filter(|d| d.input == input && d.enabled) {
-            let item = CheckMenuItem::with_id(format!("{DEVICE_ITEM}{}", d.id), &d.name, true, d.default, None);
-            let _ = menu.append(&item);
-        }
+    for d in devices.iter().filter(|d| !d.input && d.enabled) {
+        let item = CheckMenuItem::with_id(format!("{DEVICE_ITEM}{}", d.id), &d.name, true, d.default, None);
+        let _ = menu.append(&item);
     }
     menu
 }
@@ -1345,11 +1374,18 @@ fn refresh_switcher(shared: &Shared) {
     });
 }
 
-/// Left-click on the switcher icon: next starred output (or next output of all).
+/// Left-click on the switcher icon: the next output of those chosen in Settings.
 fn cycle_output(overlay: &Overlay) {
-    let favorites = overlay.shared.config.lock().unwrap().favorite_devices.clone();
+    let chosen = {
+        let cfg = overlay.shared.config.lock().unwrap();
+        match cfg.switch_mode {
+            SwitchMode::Favorites => cfg.favorite_devices.clone(),
+            SwitchMode::All => Vec::new(),
+            SwitchMode::Custom => cfg.switch_custom.clone(),
+        }
+    };
     let devices = overlay.shared.snapshot.lock().unwrap().devices.clone();
-    if let Some(next) = devices::next_output(&devices, &favorites) {
+    if let Some(next) = devices::next_output(&devices, &chosen) {
         let name = devices.iter().find(|d| d.id == next).map(|d| d.name.clone()).unwrap_or_default();
         let _ = overlay.tx.send(Cmd::SetDefault(next));
         SWITCHER.with(|t| {

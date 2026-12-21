@@ -315,12 +315,12 @@ pub fn open_settings(id: &str, input: bool, legacy: bool) {
     }
 }
 
-/// The output to switch to from the tray: the next favourite after the current default,
-/// or the next output of all when fewer than two are favourites.
-pub fn next_output(devices: &[DeviceRow], favorites: &[String]) -> Option<String> {
+/// The output to switch to from the tray: the next of `chosen` after the current default.
+/// With nothing chosen, or none of it connected, every output takes part.
+pub fn next_output(devices: &[DeviceRow], chosen: &[String]) -> Option<String> {
     let outputs: Vec<&DeviceRow> = devices.iter().filter(|d| !d.input && d.enabled).collect();
-    let favs: Vec<&DeviceRow> = outputs.iter().copied().filter(|d| favorites.contains(&d.id)).collect();
-    let pool = if favs.len() >= 2 { favs } else { outputs };
+    let picked: Vec<&DeviceRow> = outputs.iter().copied().filter(|d| chosen.contains(&d.id)).collect();
+    let pool = if picked.is_empty() { outputs } else { picked };
     let current = pool.iter().position(|d| d.default);
     let next = match current {
         Some(i) => pool.get((i + 1) % pool.len()),
@@ -357,9 +357,11 @@ mod tests {
     }
 
     #[test]
-    fn without_two_favourites_cycles_all_outputs() {
+    fn nothing_chosen_cycles_all_outputs() {
         let d = [out("a", false), out("b", true), out("c", false)];
-        assert_eq!(next_output(&d, &["a".to_string()]).as_deref(), Some("c"));
+        assert_eq!(next_output(&d, &[]).as_deref(), Some("c"));
+        assert_eq!(next_output(&d, &["unplugged".to_string()]).as_deref(), Some("c"));
+        assert_eq!(next_output(&d, &["a".to_string()]).as_deref(), Some("a"));
         assert_eq!(next_output(&d[1..2], &[]), None);
     }
 

@@ -282,6 +282,11 @@ fn processes() -> std::collections::HashMap<u32, (u32, String)> {
     out
 }
 
+/// Lowercase exe name to one pid running it.
+pub fn running() -> std::collections::HashMap<String, u32> {
+    processes().into_iter().map(|(pid, (_, exe))| (exe, pid)).collect()
+}
+
 /// Lowercase exe names of every running process.
 pub fn running_exes() -> std::collections::HashSet<String> {
     processes().into_values().map(|(_, exe)| exe).collect()

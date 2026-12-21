@@ -11,7 +11,7 @@ Unlike the Windows mixer and EarTrumpet, SAM remembers each app's volume itself 
 - The A to E buttons under the tabs are profiles. Each one keeps its own volume for every app. Click a letter and all volumes switch to what that profile last had. There's nothing to save: any change you make goes into the profile you're on.
 - Esc, the X button, or clicking anywhere outside the panel closes it. Opening a device's Windows settings is the exception: the panel stays open until you come back to it.
 - Drag the empty part of the header to move the panel. It opens in its usual spot again next time.
-- The list updates by itself while the panel is open: apps appear and disappear as they start or stop using audio, and so do devices. Apps built on WebView2, such as the new Teams and Outlook, are listed under their own name.
+- The list updates by itself while the panel is open, and so does the list of devices. An app appears the first time it plays sound and then stays listed for as long as it's running, even while it's silent (Teams drops its sound session between calls). Apps built on WebView2, such as the new Teams and Outlook, are listed under their own name.
 - The tray icon opens the panel on left-click. Right-click it for Settings and Quit.
 
 ## Devices
@@ -20,7 +20,7 @@ The Devices tab lists outputs first, then microphones. Tick "Show disabled" to a
 
 - a dot on the left, filled for the current default device. Click an empty dot to make that device the default for everything (apps, games, and calls).
 - the device's own volume slider with a live level, and a mute button.
-- a star. The device switcher tray icon cycles through starred outputs.
+- a star (outputs only). The device switcher tray icon can cycle through starred outputs.
 - a test button. On an output it plays a short chime on that device, even if it isn't the default. On a microphone it opens the mic until you click it again or close the panel, so its bar shows what it picks up. Nothing is recorded.
 - on an output, a spatial sound button (a dot with sound waves). It is blue when spatial sound is on; click it to pick Off, Windows Sonic, or a Dolby or DTS format the device supports.
 - on a microphone, an enhancements button (a waveform) for effects such as Voice clarity that the driver lets apps switch on or off. It is dimmed when the microphone offers none.
@@ -28,7 +28,7 @@ The Devices tab lists outputs first, then microphones. Tick "Show disabled" to a
 
 ### Device switcher tray icon
 
-Turn on "Show a device switcher icon in the tray" to get a second tray icon with two arrows. Left-click it to switch to the next starred output. With fewer than two starred outputs it cycles through all of them. Right-click it for a list of every output and microphone; the current defaults are ticked, and clicking one makes it the default.
+Turn on "Show a device switcher icon in the tray" to get a second tray icon with two arrows. It only handles outputs, not microphones. Left-click it to switch to the next output; the setting under the checkbox picks which ones it cycles through: your starred outputs, all of them, or a custom list you tick. If none of the starred or ticked outputs is connected, it cycles through all of them. Right-click it for a list of every output; the current default is ticked, and clicking one makes it the default.
 
 ## Settings
 

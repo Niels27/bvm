@@ -15,6 +15,13 @@ pub enum Position {
     Remembered,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum SwitchMode {
+    Favorites,
+    All,
+    Custom,
+}
+
 /// Where the mouse goes when the panel opens (if move_cursor is on).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum SnapTarget {
@@ -63,6 +70,10 @@ pub struct Config {
     pub favorite_devices: Vec<String>,
     /// Show a second tray icon that switches the output device.
     pub switcher_tray: bool,
+    /// Which outputs a left-click on that icon cycles through.
+    pub switch_mode: SwitchMode,
+    /// Endpoint ids picked for SwitchMode::Custom.
+    pub switch_custom: Vec<String>,
     /// Device cogwheels open the classic Sound control panel instead of the Settings app.
     pub legacy_sound_settings: bool,
     /// The Devices tab also lists devices disabled in Windows.
@@ -91,6 +102,8 @@ impl Default for Config {
             close_to_tray: true,
             favorite_devices: Vec::new(),
             switcher_tray: false,
+            switch_mode: SwitchMode::Favorites,
+            switch_custom: Vec::new(),
             legacy_sound_settings: false,
             show_disabled: false,
             profile: 0,

@@ -125,6 +125,8 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
     // Spatial formats and enhancements per endpoint id; slow to read, so read once per device and after changes.
     let mut extras: HashMap<String, (Option<SpatialState>, Vec<devices::Effect>)> = HashMap::new();
     let mut mic_test: Option<devices::MicTest> = None;
+    // When each device id first showed up, so one that was just plugged in gets re-read.
+    let mut arrived: HashMap<String, Instant> = HashMap::new();
     let mut dirty = false;
     let mut last_save = Instant::now();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
@@ -203,7 +205,21 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
             last_scan = Instant::now();
             master = default_endpoint(&enumerator);
             (device_rows, live_devices) = devices::list(&enumerator);
-            for d in device_rows.iter_mut().filter(|d| d.enabled) {
+            // Logged so a device that fails to show up can be traced to Windows or to the panel.
+            for d in &device_rows {
+                if !arrived.contains_key(&d.id) {
+                    crate::log(&format!("device found: {}", d.name));
+                }
+            }
+            arrived.retain(|id, _| device_rows.iter().any(|d| &d.id == id));
+            extras.retain(|id, _| arrived.contains_key(id));
+            for d in &device_rows {
+                let since = arrived.entry(d.id.clone()).or_insert_with(Instant::now);
+                // Right after it is plugged in, Windows may not report its spatial sound or effects yet.
+                if since.elapsed() < RESTORE_WINDOW {
+                    extras.remove(&d.id);
+                }
+            }            for d in device_rows.iter_mut().filter(|d| d.enabled) {
                 let (sp, fx) = extras.entry(d.id.clone()).or_insert_with(|| {
                     if d.input { (None, devices::effects(&enumerator, &d.id)) } else { (spatial::state(&d.id), Vec::new()) }
                 });
@@ -221,7 +237,8 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
             dirty |= check_rules(shared, &live, &mut rule_wanted);
 
             let testing = mic_test.as_ref().map(|t| t.id.clone());
-            let snap = snapshot(shared, &names, &live, master.as_ref(), testing, &device_rows);
+            let idle = idle_apps(shared, &live, &mut names);
+            let snap = snapshot(shared, &names, &live, &idle, master.as_ref(), testing, &device_rows);
             let changed = {
                 let mut cur = shared.snapshot.lock().unwrap();
                 let changed = *cur != snap;
@@ -541,19 +558,21 @@ fn snapshot(
     shared: &Shared,
     names: &HashMap<String, String>,
     live: &[Live],
+    idle: &[String],
     master: Option<&Master>,
     mic_test: Option<String>,
     devices: &[DeviceRow],
 ) -> Snapshot {
     let cfg = shared.config.lock().unwrap();
     let mut apps: Vec<AppRow> = Vec::new();
-    for l in live {
-        if apps.iter().any(|a| a.key == l.key) {
+    for key in live.iter().map(|l| &l.key).chain(idle) {
+        if apps.iter().any(|a| &a.key == key) {
             continue;
         }
-        let saved = cfg.volumes().get(&l.key).copied().unwrap_or(AppVolume { volume: 1.0, muted: false });
-        let name = names.get(&l.key).cloned().unwrap_or_else(|| stem(&l.key));
-        apps.push(AppRow { key: l.key.clone(), name, volume: saved.volume, muted: saved.muted });
+        let elsewhere = || cfg.profiles.iter().find_map(|p| p.get(key).copied());
+        let saved = cfg.volumes().get(key).copied().or_else(elsewhere).unwrap_or(AppVolume { volume: 1.0, muted: false });
+        let name = names.get(key).cloned().unwrap_or_else(|| stem(key));
+        apps.push(AppRow { key: key.clone(), name, volume: saved.volume, muted: saved.muted });
     }
     // System sounds last, apps alphabetically: a stable order so rows don't jump around.
     apps.sort_by_cached_key(|a| (a.key == SYSTEM_KEY, a.name.to_lowercase()));
@@ -561,6 +580,32 @@ fn snapshot(
         Some((m.volume.GetMasterVolumeLevelScalar().ok()?, m.volume.GetMute().ok()?.as_bool()))
     });
     Snapshot { master, apps, profile: cfg.profile, mic_test, devices: devices.to_vec() }
+}
+
+/// Apps SAM knows that are running but silent. Windows drops their audio session (Teams does so
+/// between calls), yet their volume should stay visible and adjustable.
+fn idle_apps(shared: &Shared, live: &[Live], names: &mut HashMap<String, String>) -> Vec<String> {
+    let running = win::running();
+    let mut saved: Vec<String> = shared.config.lock().unwrap().profiles.iter().flat_map(|p| p.keys().cloned()).collect();
+    saved.sort_unstable();
+    saved.dedup();
+    let mut idle = Vec::new();
+    for key in saved {
+        // msedgewebview2.exe is only a helper; it was saved before SAM credited its host app.
+        if key == "msedgewebview2.exe" || key == "sam.exe" || live.iter().any(|l| l.key == key) {
+            continue;
+        }
+        let Some(&pid) = running.get(&key) else { continue };
+        if !names.contains_key(&key) {
+            let exe = win::process_path(pid);
+            if let Some(icon) = exe.as_deref().and_then(win::file_icon) {
+                shared.icons.lock().unwrap().insert(key.clone(), Arc::new(icon));
+            }
+            names.insert(key.clone(), exe.as_deref().and_then(win::file_description).unwrap_or_else(|| stem(&key)));
+        }
+        idle.push(key);
+    }
+    idle
 }
 
 fn stem(file: &str) -> String {
