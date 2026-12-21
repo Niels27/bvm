@@ -202,6 +202,15 @@ pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, show: boo
     }
 }
 
+/// Resizes the window where it is (after the user dragged it). Sizes are in egui points.
+pub fn resize(hwnd: HWND, width_pt: f32, height_pt: f32) {
+    unsafe {
+        let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) as f32 / 96.0;
+        let (w, h) = ((width_pt * scale).round() as i32, (height_pt * scale).round() as i32);
+        let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 pub fn hide(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);

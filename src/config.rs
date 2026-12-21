@@ -79,7 +79,7 @@ impl Default for Config {
         Self {
             hotkey: "ctrl+alt+V".into(),
             position: Position::BottomRight,
-            move_cursor: true,
+            move_cursor: false,
             snap_to: SnapTarget::Center,
             hide_profiles: false,
             classic_tray_icon: false,

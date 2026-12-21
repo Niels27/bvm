@@ -51,6 +51,8 @@ struct Overlay {
     came_from: std::sync::Mutex<Option<String>>,
     /// Move the mouse onto a volume bar once the next frame has laid the bars out.
     snap_pending: AtomicBool,
+    /// Dragged somewhere this time it's open: keep it there when its height changes. Not saved.
+    moved: AtomicBool,
 }
 
 impl Overlay {
@@ -76,6 +78,7 @@ impl Overlay {
         self.shared.visible.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Refresh);
         self.just_shown.store(true, Ordering::Relaxed);
+        self.moved.store(false, Ordering::Relaxed);
         win::place(self.hwnd(), WIDTH, self.height(), pos, true);
         win::focus(self.hwnd());
         if move_cursor && by_shortcut {
@@ -111,6 +114,8 @@ pub struct App {
     settings_open: bool,
     /// Which list the panel shows: app volumes or devices.
     devices_tab: bool,
+    /// Set when a device's Windows settings were opened: Some(false) until focus leaves, Some(true) until it returns.
+    pinned: Option<bool>,
     capturing: bool,
     had_focus: bool,
     autostart: bool,
@@ -153,6 +158,7 @@ impl App {
             open_settings: AtomicBool::new(false),
             came_from: Default::default(),
             snap_pending: AtomicBool::new(false),
+            moved: AtomicBool::new(false),
         });
 
         let hotkey_id = Arc::new(AtomicU32::new(0));
@@ -176,6 +182,7 @@ impl App {
             classic_icon: None,
             settings_open: debug_pin().as_deref() == Some("settings"),
             devices_tab: false,
+            pinned: None,
             capturing: false,
             had_focus: false,
             autostart: win::autostart_enabled(),
@@ -436,6 +443,7 @@ impl App {
             self.send(cmd);
         }
         if settings {
+            self.pinned = Some(false);
             let legacy = self.overlay.shared.config.lock().unwrap().legacy_sound_settings;
             devices::open_settings(&d.id, d.input, legacy);
         }
@@ -523,7 +531,9 @@ impl App {
         heading(ui, "Profiles");
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
-            if ui.checkbox(&mut cfg.hide_profiles, "Hide the profile buttons").changed() {
+            let mut show = !cfg.hide_profiles;
+            if ui.checkbox(&mut show, "Show the profile buttons").changed() {
+                cfg.hide_profiles = !show;
                 config::save(&cfg);
             }
         }
@@ -582,6 +592,11 @@ impl App {
                 ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))));
             });
         }
+        ui.horizontal(|ui| {
+            ui.label("Open at");
+            ui.radio_value(&mut cfg.position, Position::BottomRight, "Bottom right");
+            ui.radio_value(&mut cfg.position, Position::Center, "Center");
+        });
         ui.checkbox(&mut cfg.move_cursor, "When opened with the shortcut, move the mouse to")
             .on_hover_text("Useful in games that hide or lock the cursor");
         ui.add_enabled_ui(cfg.move_cursor, |ui| {
@@ -592,11 +607,6 @@ impl App {
                 ui.radio_value(&mut cfg.snap_to, SnapTarget::App, "Current app")
                     .on_hover_text("The bar of the app you were in when you opened the panel");
             });
-        });
-        ui.horizontal(|ui| {
-            ui.label("Open at");
-            ui.radio_value(&mut cfg.position, Position::BottomRight, "Bottom right");
-            ui.radio_value(&mut cfg.position, Position::Center, "Center");
         });
         if *cfg != before {
             config::save(&cfg);
@@ -765,9 +775,15 @@ impl eframe::App for App {
         self.update_levels(ctx);
         // Clicking anywhere else (back into the game) closes the panel.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        // A Windows settings window opened from a device keeps the panel open until you come back to it.
+        match (self.pinned, focused) {
+            (Some(false), false) => self.pinned = Some(true),
+            (Some(true), true) => self.pinned = None,
+            _ => {}
+        }
         if focused {
             self.had_focus = true;
-        } else if self.had_focus && self.frames > 2 && debug_pin().is_none() {
+        } else if self.had_focus && self.frames > 2 && debug_pin().is_none() && self.pinned.is_none() {
             self.had_focus = false;
             self.cancel_capture();
             self.overlay.hide();
@@ -785,6 +801,12 @@ impl eframe::App for App {
         self.handles.clear();
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_width(WIDTH - 32.0);
+            // The header's empty space moves the window. Registered before the tabs and buttons so they still get their clicks.
+            let header = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
+            if ui.interact(header, ui.scope_id().with("drag"), Sense::drag()).drag_started() {
+                self.overlay.moved.store(true, Ordering::Relaxed);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
             ui.horizontal(|ui| {
                 ui.set_height(28.0);
                 if self.settings_open {
@@ -803,7 +825,7 @@ impl eframe::App for App {
                     if ui.add(header_button("×", 18.0)).on_hover_text(close_tip).clicked() {
                         self.close();
                     }
-                    let (icon, tip) = if self.settings_open { ("Done", "Back to volume") } else { ("⚙", "Settings") };
+                    let (icon, tip) = if self.settings_open { ("Go back", "Back to the panel") } else { ("⚙", "Settings") };
                     if ui.add(header_button(icon, 15.0)).on_hover_text(tip).clicked() {
                         self.cancel_capture();
                         self.settings_open = !self.settings_open;
@@ -839,8 +861,12 @@ impl eframe::App for App {
         if (height - self.overlay.height()).abs() >= 1.0 {
             self.overlay.height_bits.store(height.to_bits(), Ordering::Relaxed);
             if self.overlay.shared.visible.load(Ordering::Relaxed) {
-                let pos = self.overlay.shared.config.lock().unwrap().position;
-                win::place(self.overlay.hwnd(), WIDTH, height, pos, false);
+                if self.overlay.moved.load(Ordering::Relaxed) {
+                    win::resize(self.overlay.hwnd(), WIDTH, height);
+                } else {
+                    let pos = self.overlay.shared.config.lock().unwrap().position;
+                    win::place(self.overlay.hwnd(), WIDTH, height, pos, false);
+                }
             }
         }
         if self.overlay.snap_pending.swap(false, Ordering::Relaxed) {
