@@ -33,6 +33,7 @@ const TEXT: Color32 = Color32::from_rgb(222, 222, 228);
 const TEXT_DIM: Color32 = Color32::from_rgb(141, 141, 150);
 const DANGER: Color32 = Color32::from_rgb(255, 122, 110);
 const MAX_BODY_HEIGHT: f32 = 504.0;
+const SETTINGS_BODY_HEIGHT: f32 = 660.0;
 /// Seconds for a bar to glide to a new value (profile switch, outside change).
 const GLIDE: f32 = 0.18;
 
@@ -52,6 +53,9 @@ struct Overlay {
     height_bits: AtomicU32,
     just_shown: AtomicBool,
     open_settings: AtomicBool,
+    /// Switch to the Devices tab on the next frame, and whether it is the screen showing now.
+    open_devices: AtomicBool,
+    on_devices: AtomicBool,
     /// Exe of the app that was in front when the panel opened (for snapping the mouse to its bar).
     came_from: std::sync::Mutex<Option<String>>,
     /// Move the mouse onto a volume bar once the next frame has laid the bars out.
@@ -77,6 +81,21 @@ impl Overlay {
         let on_top = self.shared.config.lock().unwrap().always_on_top;
         let shown = win::is_visible(self.hwnd()) && (on_top || win::is_foreground(self.hwnd()));
         if shown { self.hide() } else { self.show(by_shortcut) }
+    }
+
+    /// The "open on Devices" shortcut: opens there, switches there, or closes if already showing it.
+    fn toggle_devices(&self) {
+        let on_top = self.shared.config.lock().unwrap().always_on_top;
+        let shown = win::is_visible(self.hwnd()) && (on_top || win::is_foreground(self.hwnd()));
+        if shown && self.on_devices.load(Ordering::Relaxed) {
+            return self.hide();
+        }
+        self.open_devices.store(true, Ordering::Relaxed);
+        if shown {
+            self.ctx.request_repaint();
+        } else {
+            self.show(true);
+        }
     }
 
     fn show(&self, by_shortcut: bool) {
@@ -196,6 +215,8 @@ impl App {
             height_bits: AtomicU32::new(300f32.to_bits()),
             just_shown: AtomicBool::new(false),
             open_settings: AtomicBool::new(false),
+            open_devices: AtomicBool::new(false),
+            on_devices: AtomicBool::new(false),
             came_from: Default::default(),
             picked_exe: Default::default(),
             picking: AtomicBool::new(false),
@@ -896,12 +917,12 @@ impl App {
                 config::save(&cfg);
             }
         }
-        ui.add_space(gap);
+        ui.add_space(4.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            let quit_button = egui::Button::new(RichText::new("Quit SAM").color(Color32::WHITE))
-                .fill(Color32::from_rgb(176, 58, 52))
-                .min_size(Vec2::new(90.0, 28.0));
-            if ui.add(quit_button).clicked() {
+            let quit_button = egui::Button::new(RichText::new("Quit SAM").size(12.0).color(Color32::WHITE))
+                .fill(Color32::from_rgb(122, 56, 60));
+            // add_sized centres the text; a min_size alone would push it to the layout's right.
+            if ui.add_sized([78.0, 24.0], quit_button).clicked() {
                 self.overlay.remember_position();
                 quit(&self.overlay.shared);
             }
@@ -1072,6 +1093,11 @@ impl eframe::App for App {
             self.settings_open = true;
             self.shortcuts_open = false;
         }
+        if self.overlay.open_devices.swap(false, Ordering::Relaxed) {
+            self.cancel_capture();
+            (self.devices_tab, self.settings_open, self.shortcuts_open) = (true, false, false);
+        }
+        self.overlay.on_devices.store(self.devices_tab && !self.settings_open, Ordering::Relaxed);
         if self.overlay.just_shown.swap(false, Ordering::Relaxed) {
             self.had_focus = false;
             self.windowed_apps = None;
@@ -1171,7 +1197,7 @@ impl eframe::App for App {
                 let cfg = self.overlay.shared.config.lock().unwrap();
                 snap.apps.iter().any(|a| cfg.hidden_apps.contains(&a.key))
             };
-            ui.add_space(if hidden_line { 6.0 } else { 15.0 });
+            ui.add_space(if hidden_line { 9.0 } else if self.settings_open { 15.0 } else { 18.0 });
             let view = (self.settings_open, self.shortcuts_open, self.devices_tab);
             if view != self.error_view {
                 self.error_view = view;
@@ -1182,7 +1208,14 @@ impl eframe::App for App {
                 ui.colored_label(DANGER, e);
                 ui.add_space(6.0);
             }
-            let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            // Settings may grow taller than the lists, so the default setup fits without a scroll bar.
+            let max_body = if self.settings_open && !self.shortcuts_open {
+                let screen = ui.input(|i| i.viewport().monitor_size).map_or(f32::MAX, |s| s.y - 140.0);
+                SETTINGS_BODY_HEIGHT.min(screen)
+            } else {
+                MAX_BODY_HEIGHT
+            };
+            let out = egui::ScrollArea::vertical().max_height(max_body).auto_shrink([false, true]).show(ui, |ui| {
                 // The scroll bar floats in this strip, right of the content.
                 ui.set_max_width(WIDTH - 32.0);
                 if self.settings_open && self.shortcuts_open {
@@ -1196,7 +1229,7 @@ impl eframe::App for App {
                 }
             });
             let above_body = out.inner_rect.top() - ui.min_rect().top();
-            self.wanted_height = above_body + out.content_size.y.min(MAX_BODY_HEIGHT);
+            self.wanted_height = above_body + out.content_size.y.min(max_body);
         });
 
         // Fit the window to its content.

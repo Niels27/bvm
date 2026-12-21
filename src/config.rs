@@ -25,6 +25,8 @@ pub enum SwitchMode {
 /// Something a global shortcut can do, besides opening the panel.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum Action {
+    /// Open the panel on the Devices tab.
+    OpenDevices,
     MuteAll,
     MasterUp,
     MasterDown,

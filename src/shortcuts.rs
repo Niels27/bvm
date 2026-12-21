@@ -39,6 +39,8 @@ pub fn resolve(action: &Action, snap: &Snapshot, cfg: &Config, front: Option<&st
             .map(|d| Cmd::SetDefault(d.id.clone()))
             .into_iter()
             .collect(),
+        // Opens the panel rather than changing audio; the hotkey handler does it.
+        Action::OpenDevices => Vec::new(),
         Action::NextProfile => vec![Cmd::Profile((snap.profile + 1) % PROFILES)],
         Action::Profile(p) => vec![Cmd::Profile(*p)],
     }

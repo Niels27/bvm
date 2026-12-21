@@ -52,6 +52,7 @@ Turn on "Show a device switcher icon in the tray" to get a second tray icon with
 
 "More shortcuts", next to the shortcut field, can set keys for:
 
+- opening the panel on the Devices tab
 - muting all sound, and master volume up or down
 - muting the app in front, or turning it up or down
 - muting and unmuting chosen apps together

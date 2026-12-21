@@ -18,6 +18,10 @@ pub enum Capture {
 
 /// Runs the action of a pressed shortcut, working from the latest snapshot.
 pub fn run(overlay: &Overlay, action: &Action) {
+    if *action == Action::OpenDevices {
+        overlay.toggle_devices();
+        return;
+    }
     let front = win::foreground_exe().or_else(|| overlay.came_from.lock().unwrap().clone());
     let snap = overlay.shared.snapshot.lock().unwrap().clone();
     let cfg = overlay.shared.config.lock().unwrap().clone();
@@ -28,6 +32,7 @@ pub fn run(overlay: &Overlay, action: &Action) {
 
 fn label_of(action: &Action) -> String {
     match action {
+        Action::OpenDevices => "Open on Devices".into(),
         Action::MuteAll => "Mute all sound".into(),
         Action::MasterUp => "Master volume up".into(),
         Action::MasterDown => "Master volume down".into(),
@@ -271,6 +276,10 @@ impl App {
         ui.label(
             RichText::new("A key used here no longer reaches games or other apps.").size(12.0).color(super::TEXT_DIM),
         );
+        ui.add_space(gap);
+
+        heading(ui, "Panel");
+        self.shortcut_row(ui, "Open on the Devices tab", Action::OpenDevices);
         ui.add_space(gap);
 
         heading(ui, "All sound");
