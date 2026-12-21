@@ -460,6 +460,10 @@ fn read_session(
             (SYSTEM_KEY.to_string(), None)
         } else {
             let pid = s2.GetProcessId().ok()?;
+            // SAM's own test sounds give it a session; it is the mixer, not one of the apps.
+            if pid == std::process::id() {
+                return None;
+            }
             let mut exe = win::process_path(pid)?;
             let mut file = exe.rsplit('\\').next()?.to_lowercase();
             // Apps built on WebView2 (the new Teams, Outlook, Widgets) play sound from msedgewebview2.exe

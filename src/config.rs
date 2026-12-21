@@ -116,6 +116,9 @@ pub struct Config {
     pub app_order: Vec<String>,
     /// The extra global shortcuts from "More shortcuts".
     pub shortcuts: Vec<Shortcut>,
+    /// The Output and Input sections of the Devices tab that are folded shut.
+    pub collapsed_outputs: bool,
+    pub collapsed_inputs: bool,
     /// The panel stays above other windows, and closes when you click elsewhere.
     pub always_on_top: bool,
     /// Index into `profiles` of the active profile.
@@ -151,6 +154,8 @@ impl Default for Config {
             app_order: Vec::new(),
             shortcuts: Vec::new(),
             always_on_top: true,
+            collapsed_outputs: false,
+            collapsed_inputs: false,
             profile: 0,
             profiles: vec![Volumes::new(); PROFILES],
             rules: Vec::new(),

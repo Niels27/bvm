@@ -32,7 +32,7 @@ const ACCENT: Color32 = Color32::from_rgb(63, 169, 245);
 const TEXT: Color32 = Color32::from_rgb(222, 222, 228);
 const TEXT_DIM: Color32 = Color32::from_rgb(141, 141, 150);
 const DANGER: Color32 = Color32::from_rgb(255, 122, 110);
-const MAX_BODY_HEIGHT: f32 = 560.0;
+const MAX_BODY_HEIGHT: f32 = 504.0;
 /// Seconds for a bar to glide to a new value (profile switch, outside change).
 const GLIDE: f32 = 0.18;
 
@@ -56,6 +56,9 @@ struct Overlay {
     came_from: std::sync::Mutex<Option<String>>,
     /// Move the mouse onto a volume bar once the next frame has laid the bars out.
     snap_pending: AtomicBool,
+    /// The program chosen in the file dialog for a new app rule, and whether that dialog is up.
+    picked_exe: std::sync::Mutex<Option<String>>,
+    picking: AtomicBool,
     /// Dragged somewhere this time it's open: keep it there when its height changes. Not saved.
     moved: AtomicBool,
 }
@@ -157,6 +160,10 @@ pub struct App {
     new_rule_profile: usize,
     /// Programs with a window, listed when the user adds a rule; loaded when the menu first opens.
     windowed_apps: Option<Vec<String>>,
+    /// The list of running apps under the rule's name field is showing.
+    apps_list_open: bool,
+    /// The screen the error was shown on; leaving it clears the error.
+    error_view: (bool, bool, bool),
     /// Height the panel wants, from its content only. Deriving it from the current window size
     /// made it flip between two values at fractional scaling (pixel rounding), shaking the window.
     wanted_height: f32,
@@ -190,6 +197,8 @@ impl App {
             just_shown: AtomicBool::new(false),
             open_settings: AtomicBool::new(false),
             came_from: Default::default(),
+            picked_exe: Default::default(),
+            picking: AtomicBool::new(false),
             snap_pending: AtomicBool::new(false),
             moved: AtomicBool::new(false),
         });
@@ -237,6 +246,8 @@ impl App {
             new_rule_exe: String::new(),
             new_rule_profile: 1,
             windowed_apps: None,
+            apps_list_open: false,
+            error_view: (debug_pin().as_deref() == Some("settings"), false, false),
             wanted_height: 300.0,
             frames: 0,
             start_visible,
@@ -511,8 +522,19 @@ impl App {
         for (input, title, empty) in
             [(false, "Output", "No output devices found."), (true, "Input", "No microphones found.")]
         {
+            let collapsed = {
+                let cfg = self.overlay.shared.config.lock().unwrap();
+                if input { cfg.collapsed_inputs } else { cfg.collapsed_outputs }
+            };
+            let id = ui.make_persistent_id(("section", title));
+            let mut section = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !collapsed);
+            section.set_open(!collapsed);
             ui.horizontal(|ui| {
-                heading(ui, title);
+                if section_header(ui, title, section.openness(ui.ctx()), collapsed).clicked() {
+                    let mut cfg = self.overlay.shared.config.lock().unwrap();
+                    if input { cfg.collapsed_inputs = !collapsed } else { cfg.collapsed_outputs = !collapsed }
+                    config::save(&cfg);
+                }
                 if !input {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if text_link(ui, if show_disabled { "Hide disabled" } else { "Show disabled" }).clicked() {
@@ -523,16 +545,18 @@ impl App {
                     });
                 }
             });
-            ui.add_space(2.0);
-            let list: Vec<&DeviceRow> =
-                snap.devices.iter().filter(|d| d.input == input && (d.enabled || show_disabled)).collect();
-            if list.is_empty() {
-                ui.label(RichText::new(empty).color(TEXT_DIM));
-            }
-            for d in list {
-                let testing = snap.mic_test.as_deref() == Some(d.id.as_str());
-                self.device_row(ui, d, favorites.contains(&d.id), testing, show_disabled);
-            }
+            section.show_body_unindented(ui, |ui| {
+                ui.add_space(2.0);
+                let list: Vec<&DeviceRow> =
+                    snap.devices.iter().filter(|d| d.input == input && (d.enabled || show_disabled)).collect();
+                if list.is_empty() {
+                    ui.label(RichText::new(empty).color(TEXT_DIM));
+                }
+                for d in list {
+                    let testing = snap.mic_test.as_deref() == Some(d.id.as_str());
+                    self.device_row(ui, d, favorites.contains(&d.id), testing, show_disabled);
+                }
+            });
             ui.add_space(6.0);
         }
     }
@@ -743,9 +767,11 @@ impl App {
         heading(ui, "Profiles");
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
-            let mut show = !cfg.hide_profiles;
-            if ui.checkbox(&mut show, "Show the profile buttons").changed() {
-                cfg.hide_profiles = !show;
+            if ui
+                .checkbox(&mut cfg.hide_profiles, "Hide profile buttons")
+                .on_hover_text("Hides the A to E profile buttons on the Volume tab")
+                .changed()
+            {
                 config::save(&cfg);
             }
         }
@@ -794,7 +820,9 @@ impl App {
                     });
                 });
             }
-            ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel");
+            ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel").on_hover_text(
+                "What the ⚙ on a device opens. Off: the modern Windows Settings page. On: the old (legacy) Sound window",
+            );
             if *cfg != before {
                 let on = cfg.switcher_tray;
                 config::save(&cfg);
@@ -883,7 +911,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_sized([150.0, 22.0], egui::Label::new(RichText::new(&rule.exe).color(TEXT)).truncate());
                 changed |= profile_combo(ui, ("rule", i), &mut rule.profile);
-                if ui.small_button("Remove").clicked() {
+                if ui.add(egui::Button::new("Remove").fill(DANGER.gamma_multiply(0.35))).clicked() {
                     remove = Some(i);
                 }
             });
@@ -897,23 +925,15 @@ impl App {
         }
         drop(cfg);
 
+        if let Some(path) = self.overlay.picked_exe.lock().unwrap().take() {
+            self.new_rule_exe = path.rsplit('\\').next().unwrap_or_default().to_lowercase();
+        }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.new_rule_exe).hint_text("game.exe").desired_width(110.0));
-            let apps = &mut self.windowed_apps;
-            let picked = &mut self.new_rule_exe;
-            ui.menu_button("Pick", |ui| {
-                let list = apps.get_or_insert_with(win::windowed_apps);
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    for app in list.iter() {
-                        if ui.button(app).clicked() {
-                            *picked = app.clone();
-                            ui.close();
-                        }
-                    }
-                });
-            })
-            .response
-            .on_hover_text("Pick a running app");
+            let field = ui.add(egui::TextEdit::singleline(&mut self.new_rule_exe).hint_text("game.exe").desired_width(110.0));
+            self.running_apps_list(ui, &field);
+            if ui.button("Pick").on_hover_text("Choose a program file in Explorer").clicked() {
+                self.pick_exe();
+            }
             profile_combo(ui, "new_rule", &mut self.new_rule_profile);
             if ui.button("Add").clicked() {
                 match valid_exe(&self.new_rule_exe) {
@@ -928,6 +948,51 @@ impl App {
                     None => self.error = Some("Enter a program name ending in .exe, like game.exe.".into()),
                 }
             }
+        });
+    }
+
+    /// The running apps, shown while the pointer is over the rule's name field or the list itself.
+    fn running_apps_list(&mut self, ui: &mut egui::Ui, field: &egui::Response) {
+        let over_field = ui.rect_contains_pointer(field.rect.expand(5.0));
+        self.apps_list_open |= over_field;
+        if !self.apps_list_open {
+            return;
+        }
+        let list = self.windowed_apps.get_or_insert_with(win::windowed_apps);
+        let picked = &mut self.new_rule_exe;
+        let mut chosen = false;
+        let popup = egui::Popup::from_response(field).open(true).show(|ui| {
+            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                for app in list.iter() {
+                    if ui.button(app).clicked() {
+                        *picked = app.clone();
+                        chosen = true;
+                    }
+                }
+            });
+        });
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let over_list = popup.is_some_and(|p| pointer.is_some_and(|at| p.response.rect.expand(8.0).contains(at)));
+        if chosen || !(over_field || over_list) {
+            self.apps_list_open = false;
+            self.windowed_apps = None; // read again next time, apps come and go
+        }
+    }
+
+    /// Opens Explorer's file dialog on its own thread; `rules` picks the result up.
+    fn pick_exe(&mut self) {
+        let overlay = self.overlay.clone();
+        if overlay.picking.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        // The dialog takes the focus; don't let that close the panel.
+        self.pinned = Some(false);
+        std::thread::spawn(move || {
+            if let Some(path) = win::pick_exe(overlay.hwnd) {
+                *overlay.picked_exe.lock().unwrap() = Some(path);
+            }
+            overlay.picking.store(false, Ordering::Relaxed);
+            overlay.ctx.request_repaint();
         });
     }
 
@@ -1030,8 +1095,8 @@ impl eframe::App for App {
             // Everything above the list keeps the normal 16px right margin.
             ui.scope(|ui| {
                 ui.set_max_width(WIDTH - 32.0);
-                // The header's empty space moves the window. Registered before the tabs and buttons so they still get their clicks.
-                let header = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
+                // The whole top of the window moves it. Registered before the tabs and buttons so they still get their clicks.
+                let header = Rect::from_min_max(Pos2::ZERO, Pos2::new(WIDTH, ui.cursor().top() + 28.0));
                 if ui.interact(header, ui.scope_id().with("drag"), Sense::drag()).drag_started() {
                     self.overlay.moved.store(true, Ordering::Relaxed);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -1079,6 +1144,11 @@ impl eframe::App for App {
                 snap.apps.iter().any(|a| cfg.hidden_apps.contains(&a.key))
             };
             ui.add_space(if hidden_line { 6.0 } else { 15.0 });
+            let view = (self.settings_open, self.shortcuts_open, self.devices_tab);
+            if view != self.error_view {
+                self.error_view = view;
+                self.error = None;
+            }
             if let Some(e) = &self.error {
                 ui.set_max_width(WIDTH - 32.0);
                 ui.colored_label(DANGER, e);
@@ -1645,6 +1715,25 @@ fn device_menu_items(ui: &mut egui::Ui, d: &DeviceRow, actions: &mut Vec<Cmd>) {
     if ui.button(label).clicked() {
         actions.push(Cmd::SetEnabled(d.id.clone(), on));
     }
+}
+
+/// A section title that folds its list. A chevron appears next to it on hover, and stays while folded.
+fn section_header(ui: &mut egui::Ui, title: &str, openness: f32, collapsed: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(title.into(), egui::FontId::proportional(12.0), TEXT_DIM);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(18.0, 4.0), Sense::click());
+    let lit = resp.hovered() || resp.has_focus();
+    let color = if lit { TEXT } else { TEXT_DIM };
+    let text_at = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(text_at, galley.clone(), color);
+    if lit || collapsed {
+        // Points right when folded, turns down as the list opens.
+        let center = Pos2::new(rect.left() + galley.size().x + 10.0, rect.center().y + 0.5);
+        let turn = egui::emath::Rot2::from_angle(openness * std::f32::consts::FRAC_PI_2);
+        let points = [Vec2::new(-2.0, -3.5), Vec2::new(2.0, 0.0), Vec2::new(-2.0, 3.5)];
+        ui.painter().add(egui::Shape::line(points.map(|p| center + turn * p).to_vec(), Stroke::new(1.4, color)));
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Red "Disable" text centred over a device's icons, on a soft red pill while hovered.
