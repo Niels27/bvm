@@ -438,12 +438,8 @@ impl App {
             ui.allocate_ui_with_layout(Vec2::new(5.0 * ICON + 8.0, 38.0), egui::Layout::top_down(egui::Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // With disabled devices shown, enabled ones can be disabled again from here, on the name's line.
-                if show_disabled {
-                    let label = egui::Label::new(RichText::new("Disable").size(11.0).color(TEXT_DIM)).sense(Sense::click());
-                    let resp = ui.add(label).on_hover_text(format!("Disable this {kind} in Windows"));
-                    if resp.clicked() {
-                        actions.push(Cmd::SetEnabled(d.id.clone(), false));
-                    }
+                if show_disabled && disable_link(ui).on_hover_text(format!("Disable this {kind} in Windows")).clicked() {
+                    actions.push(Cmd::SetEnabled(d.id.clone(), false));
                 }
                 ui.add_space((slider_y - ICON / 2.0 - ui.cursor().top()).max(0.0));
                 ui.horizontal(|ui| {
@@ -884,7 +880,7 @@ impl eframe::App for App {
                     self.send(Cmd::Profile(p));
                 }
             }
-            ui.add_space(10.0);
+            ui.add_space(15.0);
             if let Some(e) = &self.error {
                 ui.colored_label(DANGER, e);
                 ui.add_space(6.0);
@@ -1373,6 +1369,19 @@ fn pretty(spec: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" + ")
+}
+
+/// Red "Disable" text centred over a device's icons, on a soft red pill while hovered.
+fn disable_link(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(5.0 * ICON + 8.0, 16.0), Sense::click());
+    let galley = ui.painter().layout_no_wrap("Disable".into(), egui::FontId::proportional(11.5), DANGER);
+    if resp.hovered() || resp.has_focus() {
+        let pill = Rect::from_center_size(rect.center(), galley.size() + Vec2::new(16.0, 3.0));
+        ui.painter().rect_filled(pill, CornerRadius::same(8), DANGER.gamma_multiply(0.22));
+    }
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, DANGER);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Disable"));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The header's close button: a large × raised a little so it lines up with the gear.
