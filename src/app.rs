@@ -1433,12 +1433,27 @@ fn paint_wave(p: &egui::Painter, c: Pos2, color: Color32) {
 }
 
 /// Mic test: a small mic with a play triangle.
+/// A head in profile, speaking to the left: three sound waves leave its mouth.
 fn paint_mic_test(p: &egui::Painter, c: Pos2, color: Color32) {
-    let capsule = Rect::from_center_size(Pos2::new(c.x - 2.5, c.y - 1.5), Vec2::new(4.5, 8.0));
-    p.rect_filled(capsule, CornerRadius::same(2), color);
-    p.line_segment([Pos2::new(c.x - 2.5, c.y + 3.0), Pos2::new(c.x - 2.5, c.y + 6.0)], Stroke::new(1.4, color));
-    let tri = vec![Pos2::new(c.x + 2.5, c.y - 3.0), Pos2::new(c.x + 7.0, c.y), Pos2::new(c.x + 2.5, c.y + 3.0)];
-    p.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+    let at = |x: f32, y: f32| Pos2::new(c.x + 0.3 + x * 0.9, c.y + y * 0.9);
+    let fill = |points: &[(f32, f32)]| {
+        let points = points.iter().map(|&(x, y)| at(x, y)).collect();
+        p.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    };
+    // The silhouette is put together from convex pieces: skull, face, nose and neck.
+    p.circle_filled(at(3.5, -2.8), 4.7 * 0.9, color);
+    fill(&[(-1.0, -3.0), (3.0, -3.0), (3.0, 5.0), (0.0, 5.0), (-1.1, 3.6)]);
+    fill(&[(-1.0, -1.6), (-1.0, 0.6), (-2.8, -0.2)]);
+    fill(&[(2.0, 1.0), (6.6, 1.0), (6.6, 7.5), (2.0, 7.5)]);
+    for radius in [3.0, 5.2, 7.4] {
+        let wave = (0..=8)
+            .map(|i| {
+                let a = std::f32::consts::PI * (0.75 + 0.5 * i as f32 / 8.0);
+                at(-1.5 + radius * a.cos(), 1.6 + radius * a.sin())
+            })
+            .collect();
+        p.add(egui::Shape::line(wave, Stroke::new(1.2, color)));
+    }
 }
 
 fn paint_play(p: &egui::Painter, c: Pos2, color: Color32) {
