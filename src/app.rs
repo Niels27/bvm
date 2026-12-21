@@ -414,6 +414,13 @@ impl App {
         }
         drop(cfg);
 
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            let label = if cfg.close_to_tray { "Closing minimizes to tray" } else { "Closing quits Earshot" };
+            if ui.checkbox(&mut cfg.close_to_tray, label).changed() {
+                config::save(&cfg);
+            }
+        }
         ui.add_space(gap);
         if ui.button("Quit Earshot").clicked() {
             quit(&self.overlay.shared);
@@ -519,6 +526,16 @@ impl App {
         }
     }
 
+    /// The X button and Alt+F4: hide to the tray, or quit if the user turned that off.
+    fn close(&mut self) {
+        if self.overlay.shared.config.lock().unwrap().close_to_tray {
+            self.cancel_capture();
+            self.overlay.hide();
+        } else {
+            quit(&self.overlay.shared);
+        }
+    }
+
     fn cancel_capture(&mut self) {
         if self.capturing {
             self.capturing = false;
@@ -539,9 +556,9 @@ impl eframe::App for App {
             if self.start_visible { self.overlay.show(false) } else { self.overlay.hide() }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
-            // Alt+F4 hides the panel; quitting is in settings and the tray menu.
+            // Alt+F4 does what the close button does.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.overlay.hide();
+            self.close();
         }
         if self.overlay.open_settings.swap(false, Ordering::Relaxed) {
             self.settings_open = true;
@@ -585,13 +602,17 @@ impl eframe::App for App {
                     ui.label(RichText::new("Settings").size(15.0).color(TEXT));
                 } else if hide_profiles {
                     ui.label(RichText::new("Volume").size(15.0).color(TEXT));
-                } else if let Some(p) = profile_bar(ui, snap.profile, ui.available_width() - 40.0) {
+                } else if let Some(p) = profile_bar(ui, snap.profile, ui.available_width() - 76.0) {
                     self.send(Cmd::Profile(p));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit Earshot" };
+                    if ui.add(header_button("×", 18.0)).on_hover_text(close_tip).clicked() {
+                        self.close();
+                    }
                     let (icon, tip) = if self.settings_open { ("Done", "Back to volume") } else { ("⚙", "Settings") };
-                    let b = egui::Button::new(RichText::new(icon).size(15.0).color(TEXT_DIM)).frame(false);
-                    if ui.add(b).on_hover_text(tip).clicked() {
+                    if ui.add(header_button(icon, 15.0)).on_hover_text(tip).clicked() {
                         self.cancel_capture();
                         self.settings_open = !self.settings_open;
                     }
@@ -864,14 +885,27 @@ fn pretty(spec: &str) -> String {
         .join(" + ")
 }
 
+/// Borderless header button (settings, done, close) that gets a soft background on hover.
+fn header_button(text: &str, size: f32) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).size(size).color(TEXT_DIM)).frame_when_inactive(false).min_size(Vec2::splat(28.0))
+}
+
 fn style(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::dark());
     ctx.all_styles_mut(|s| {
         s.visuals.panel_fill = BG;
         s.visuals.selection.bg_fill = ACCENT;
-        s.visuals.widgets.inactive.bg_fill = Color32::from_gray(52);
-        s.visuals.widgets.inactive.weak_bg_fill = Color32::from_gray(44);
-        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_gray(58);
+        // Every clickable thing brightens a little and shows the hand cursor on hover.
+        s.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        let w = &mut s.visuals.widgets;
+        w.inactive.bg_fill = Color32::from_gray(52);
+        w.inactive.weak_bg_fill = Color32::from_gray(44);
+        w.hovered.bg_fill = Color32::from_gray(66);
+        w.hovered.weak_bg_fill = Color32::from_gray(62);
+        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_gray(84));
+        w.hovered.fg_stroke.color = Color32::WHITE;
+        w.active.weak_bg_fill = Color32::from_gray(72);
+        w.active.bg_fill = Color32::from_gray(72);
         s.spacing.item_spacing = Vec2::new(8.0, 4.0);
         s.spacing.button_padding = Vec2::new(10.0, 4.0);
     });

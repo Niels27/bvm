@@ -17,8 +17,8 @@ foreach ($n in $sizes) {
     $path.AddArc($x1 - $d, $x1 - $d, $d, $d, 0, 90); $path.AddArc($x0, $x1 - $d, $d, $d, 90, 90); $path.CloseFigure()
     if (-not $Tray) { $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(28, 28, 32))), $path) }
     # [track start, track end, bar thickness, handle width, handle height, track colour] in 96-unit space
-    $geo = if ($Tray) { @(8, 88, 14, 9, 30, [System.Drawing.Color]::FromArgb(150, 120, 120, 132)) } else { @(24, 72, 7, 5, 16, [System.Drawing.Color]::FromArgb(58, 58, 68)) }
-    $bars = if ($Tray) { @(@(20, 40), @(48, 72), @(76, 56)) } else { @(@(32, 44), @(48, 64), @(64, 52)) }
+    $geo = if ($Tray) { @(12, 84, 12.6, 8.1, 27,[System.Drawing.Color]::FromArgb(150, 120, 120, 132)) } else { @(24, 72, 7, 5, 16, [System.Drawing.Color]::FromArgb(58, 58, 68)) }
+    $bars = if ($Tray) { @(@(22.8, 40.8), @(48, 69.6), @(73.2, 55.2)) } else { @(@(32, 44), @(48, 64), @(64, 52)) }
     $w = [math]::Max($geo[2] * $k, $(if ($n -le 24) { 2.2 } else { 1.5 }))
     $penFor = { param($c) $p = New-Object System.Drawing.Pen $c, $w; $p.StartCap = 'Round'; $p.EndCap = 'Round'; $p }
     $track = & $penFor $geo[5]

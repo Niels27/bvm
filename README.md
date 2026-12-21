@@ -9,7 +9,8 @@ Unlike the Windows mixer and EarTrumpet, Earshot remembers each app's volume its
 - Ctrl + Alt + V opens or closes the panel. You can change the shortcut in Settings; a single key such as F9 works too.
 - Drag a slider, scroll the mouse wheel over it, or click the speaker icon to mute. The brighter part of each bar shows how loud the app is playing right now.
 - The A to E buttons at the top are profiles. Each one keeps its own volume for every app. Click a letter and all volumes switch to what that profile last had. There's nothing to save: any change you make goes into the profile you're on.
-- Esc, or clicking anywhere outside the panel, closes it.
+- Esc, the X button, or clicking anywhere outside the panel, closes it.
+- The list updates by itself while the panel is open: apps appear and disappear as they start or stop using audio, and so do output devices. Apps built on WebView2, such as the new Teams and Outlook, are listed under their own name.
 - The tray icon opens the panel on left-click. Right-click it for Settings and Quit.
 
 ## Settings
@@ -19,6 +20,7 @@ Unlike the Windows mixer and EarTrumpet, Earshot remembers each app's volume its
 | Shortcut to open | Click it, then press the key or key combination you want. |
 | Start with Windows | Adds Earshot to your user's startup programs (`HKCU\...\Run`). It starts hidden in the tray. |
 | Where the panel opens | Bottom right, above the tray, or the center of the screen. Either way it opens on the monitor your mouse is on. |
+| Closing minimizes to tray | On by default: the X button and Alt+F4 hide the panel. Turn it off and they quit Earshot. |
 | Classic Windows volume icon | Shows the Windows speaker icon in the tray instead of the Earshot logo. |
 | Move the mouse when opened with the shortcut | When you open the panel with the shortcut, the mouse moves onto it. Useful in games that hide or lock the cursor. Opening it from the tray never moves the mouse. Choose where it lands: the middle of the panel, the master volume bar, or the bar of the app you were using when you opened the panel. |
 | Spatial sound | Off, Windows Sonic, or whatever Dolby or DTS formats your output device supports. This is the same setting as in Windows Sound settings. |

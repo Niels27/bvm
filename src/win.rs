@@ -229,22 +229,43 @@ pub fn center_cursor_on(hwnd: HWND) {
 
 // ---- Running programs (for profile rules) ----
 
-/// Lowercase exe names of every running process.
-pub fn running_exes() -> std::collections::HashSet<String> {
+/// Every running process: pid -> (parent pid, lowercase exe name).
+fn processes() -> std::collections::HashMap<u32, (u32, String)> {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
-    let mut out = std::collections::HashSet::new();
+    let mut out = std::collections::HashMap::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
         let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut ok = Process32FirstW(snap, &mut e).is_ok();
         while ok {
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            out.insert(String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase());
+            let exe = String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase();
+            out.insert(e.th32ProcessID, (e.th32ParentProcessID, exe));
             ok = Process32NextW(snap, &mut e).is_ok();
         }
         let _ = CloseHandle(snap);
     }
     out
+}
+
+/// Lowercase exe names of every running process.
+pub fn running_exes() -> std::collections::HashSet<String> {
+    processes().into_values().map(|(_, exe)| exe).collect()
+}
+
+/// For a msedgewebview2.exe process, the pid of the app that hosts it (first ancestor that isn't WebView2).
+pub fn webview_host(pid: u32) -> Option<u32> {
+    let procs = processes();
+    let mut cur = pid;
+    for _ in 0..16 {
+        let (parent, _) = procs.get(&cur)?;
+        let (_, parent_exe) = procs.get(parent)?;
+        if parent_exe != "msedgewebview2.exe" {
+            return Some(*parent);
+        }
+        cur = *parent;
+    }
+    None
 }
 
 /// Lowercase exe names of programs that have a visible window, sorted: the apps a user would recognise.

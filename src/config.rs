@@ -53,6 +53,8 @@ pub struct Config {
     pub hide_profiles: bool,
     /// Show the Windows speaker icon in the tray instead of the Earshot logo.
     pub classic_tray_icon: bool,
+    /// The X button and Alt+F4 hide the panel to the tray; off means they quit Earshot.
+    pub close_to_tray: bool,
     /// Index into `profiles` of the active profile.
     pub profile: usize,
     pub profiles: Vec<Volumes>,
@@ -73,6 +75,7 @@ impl Default for Config {
             snap_to: SnapTarget::Center,
             hide_profiles: false,
             classic_tray_icon: false,
+            close_to_tray: true,
             profile: 0,
             profiles: vec![Volumes::new(); PROFILES],
             rules: Vec::new(),

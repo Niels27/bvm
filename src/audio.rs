@@ -79,6 +79,8 @@ struct Seen {
 }
 
 struct Master {
+    /// Endpoint id, to notice when Windows switches the default output device.
+    id: String,
     volume: IAudioEndpointVolume,
     meter: Option<IAudioMeterInformation>,
 }
@@ -145,7 +147,12 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
         let scan_every = Duration::from_millis(if visible { 250 } else { 1000 });
         if force_scan || last_scan.elapsed() >= scan_every {
             last_scan = Instant::now();
-            master = default_endpoint(&enumerator);
+            let new_master = default_endpoint(&enumerator);
+            // Spatial sound belongs to the default device, so re-read it when that device changes.
+            if new_master.as_ref().map(|m| &m.id) != master.as_ref().map(|m| &m.id) {
+                spatial_state = spatial::state();
+            }
+            master = new_master;
             let seen = scan(&enumerator, &mut first_seen, &mut names, shared);
             dirty |= reconcile_all(shared, &seen);
             live = seen
@@ -302,7 +309,8 @@ fn update_levels(shared: &Shared, live: &[Live], master: Option<&Master>) {
 fn default_endpoint(e: &IMMDeviceEnumerator) -> Option<Master> {
     unsafe {
         let dev = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        Some(Master { volume: dev.Activate(CLSCTX_ALL, None).ok()?, meter: dev.Activate(CLSCTX_ALL, None).ok() })
+        let id = take_pwstr(dev.GetId().ok()?);
+        Some(Master { id, volume: dev.Activate(CLSCTX_ALL, None).ok()?, meter: dev.Activate(CLSCTX_ALL, None).ok() })
     }
 }
 
@@ -350,8 +358,18 @@ fn read_session(
         let (key, exe) = if system {
             (SYSTEM_KEY.to_string(), None)
         } else {
-            let exe = win::process_path(s2.GetProcessId().ok()?)?;
-            let file = exe.rsplit('\\').next()?.to_lowercase();
+            let pid = s2.GetProcessId().ok()?;
+            let mut exe = win::process_path(pid)?;
+            let mut file = exe.rsplit('\\').next()?.to_lowercase();
+            // Apps built on WebView2 (the new Teams, Outlook, Widgets) play sound from msedgewebview2.exe
+            // helpers; credit the app that started them so each gets its own row and saved volume.
+            if file == "msedgewebview2.exe"
+                && let Some(host) = win::webview_host(pid).and_then(win::process_path)
+                && let Some(name) = host.rsplit('\\').next()
+            {
+                file = name.to_lowercase();
+                exe = host;
+            }
             (file, Some(exe))
         };
         let id = take_pwstr(s2.GetSessionInstanceIdentifier().ok()?);
