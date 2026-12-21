@@ -1,7 +1,8 @@
-param([string]$Out, [string]$PreviewDir)
+param([string]$Out, [string]$PreviewDir, [switch]$Tray)
 # Draws the Earshot slider-stack logo at every icon size and writes a PNG-compressed .ico.
+# -Tray draws the tray variant: no tile and bars edge to edge, so it is as big as other tray icons.
 Add-Type -AssemblyName System.Drawing
-$sizes = 16, 20, 24, 32, 40, 48, 64, 128, 256
+$sizes = if ($Tray) { 16, 20, 24, 32, 40, 48 } else { 16, 20, 24, 32, 40, 48, 64, 128, 256 }
 $pngs = @()
 foreach ($n in $sizes) {
     $bmp = New-Object System.Drawing.Bitmap $n, $n
@@ -14,23 +15,26 @@ foreach ($n in $sizes) {
     $path = New-Object System.Drawing.Drawing2D.GraphicsPath
     $path.AddArc($x0, $x0, $d, $d, 180, 90); $path.AddArc($x1 - $d, $x0, $d, $d, 270, 90)
     $path.AddArc($x1 - $d, $x1 - $d, $d, $d, 0, 90); $path.AddArc($x0, $x1 - $d, $d, $d, 90, 90); $path.CloseFigure()
-    $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(28, 28, 32))), $path)
-    $w = [math]::Max(7 * $k, $(if ($n -le 24) { 2.2 } else { 1.5 }))
+    if (-not $Tray) { $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(28, 28, 32))), $path) }
+    # [track start, track end, bar thickness, handle width, handle height, track colour] in 96-unit space
+    $geo = if ($Tray) { @(8, 88, 14, 9, 30, [System.Drawing.Color]::FromArgb(150, 120, 120, 132)) } else { @(24, 72, 7, 5, 16, [System.Drawing.Color]::FromArgb(58, 58, 68)) }
+    $bars = if ($Tray) { @(@(20, 40), @(48, 72), @(76, 56)) } else { @(@(32, 44), @(48, 64), @(64, 52)) }
+    $w = [math]::Max($geo[2] * $k, $(if ($n -le 24) { 2.2 } else { 1.5 }))
     $penFor = { param($c) $p = New-Object System.Drawing.Pen $c, $w; $p.StartCap = 'Round'; $p.EndCap = 'Round'; $p }
-    $track = & $penFor ([System.Drawing.Color]::FromArgb(58, 58, 68))
+    $track = & $penFor $geo[5]
     $fill = & $penFor ([System.Drawing.Color]::FromArgb(63, 169, 245))
     $white = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)
-    foreach ($bar in @(@(32, 44), @(48, 64), @(64, 52))) {
+    foreach ($bar in $bars) {
         $y = $bar[0] * $k; $hx = $bar[1] * $k
-        $g.DrawLine($track, 24 * $k, $y, 72 * $k, $y)
-        $g.DrawLine($fill, 24 * $k, $y, $hx, $y)
-        $hw = [math]::Max(5 * $k, 1.2); $hh = [math]::Max(16 * $k, $w + 2)
+        $g.DrawLine($track, $geo[0] * $k, $y, $geo[1] * $k, $y)
+        $g.DrawLine($fill, $geo[0] * $k, $y, $hx, $y)
+        $hw = [math]::Max($geo[3] * $k, 1.2); $hh = [math]::Max($geo[4] * $k, $w + 2)
         $g.FillRectangle($white, $hx - $hw / 2, $y - $hh / 2, $hw, $hh)
     }
     $g.Dispose()
     $ms = New-Object System.IO.MemoryStream
     $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-    if ($PreviewDir) { $bmp.Save((Join-Path $PreviewDir "icon_$n.png")) }
+    if ($PreviewDir) { $bmp.Save((Join-Path $PreviewDir "$(if ($Tray) { "tray" } else { "icon" })_$n.png")) }
     $bmp.Dispose()
     $pngs += , @($n, $ms.ToArray())
 }

@@ -56,11 +56,12 @@ impl Overlay {
         f32::from_bits(self.height_bits.load(Ordering::Relaxed))
     }
 
-    fn toggle(&self) {
-        if win::is_visible(self.hwnd()) { self.hide() } else { self.show() }
+    /// y_shortcut: opened with the global shortcut, the only case where the mouse is moved.
+    fn toggle(&self, by_shortcut: bool) {
+        if win::is_visible(self.hwnd()) { self.hide() } else { self.show(by_shortcut) }
     }
 
-    fn show(&self) {
+    fn show(&self, by_shortcut: bool) {
         let (pos, move_cursor, snap_to) = {
             let c = self.shared.config.lock().unwrap();
             (c.position, c.move_cursor, c.snap_to)
@@ -71,7 +72,7 @@ impl Overlay {
         self.just_shown.store(true, Ordering::Relaxed);
         win::place(self.hwnd(), WIDTH, self.height(), pos, true);
         win::focus(self.hwnd());
-        if move_cursor {
+        if move_cursor && by_shortcut {
             if snap_to == SnapTarget::Center {
                 win::center_cursor_on(self.hwnd());
             } else {
@@ -151,7 +152,7 @@ impl App {
             let (ov, id) = (overlay.clone(), hotkey_id.clone());
             GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
                 if e.id == id.load(Ordering::Relaxed) && e.state == HotKeyState::Pressed {
-                    ov.toggle();
+                    ov.toggle(true);
                 }
             }));
         }
@@ -392,7 +393,7 @@ impl App {
                 ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))));
             });
         }
-        ui.checkbox(&mut cfg.move_cursor, "Move the mouse onto the panel when it opens")
+        ui.checkbox(&mut cfg.move_cursor, "When opened with the shortcut, move the mouse to")
             .on_hover_text("Useful in games that hide or lock the cursor");
         ui.add_enabled_ui(cfg.move_cursor, |ui| {
             ui.horizontal(|ui| {
@@ -535,7 +536,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frames += 1;
         if self.frames == 2 {
-            if self.start_visible { self.overlay.show() } else { self.overlay.hide() }
+            if self.start_visible { self.overlay.show(false) } else { self.overlay.hide() }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             // Alt+F4 hides the panel; quitting is in settings and the tray menu.
@@ -829,16 +830,16 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
     let ov = overlay.clone();
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-            ov.toggle();
+            ov.toggle(false);
         }
     }));
     let (open_id, settings_id, quit_id) = (open.id().clone(), settings.id().clone(), quit_item.id().clone());
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         if e.id == open_id {
-            overlay.show();
+            overlay.show(false);
         } else if e.id == settings_id {
             overlay.open_settings.store(true, Ordering::Relaxed);
-            overlay.show();
+            overlay.show(false);
         } else if e.id == quit_id {
             quit(&overlay.shared);
         }
@@ -880,7 +881,7 @@ fn style(ctx: &egui::Context) {
 fn tray_icon(classic: bool) -> Option<Icon> {
     let size = win::small_icon_size();
     let classic = classic.then(|| win::classic_volume_icon(size)).flatten().map(|h| Icon::from_handle(h.0 as isize));
-    classic.or_else(|| Icon::from_resource(1, Some((size as u32, size as u32))).ok())
+    classic.or_else(|| Icon::from_resource(2, Some((size as u32, size as u32))).ok())
 }
 
 fn set_tray_icon(classic: bool) {

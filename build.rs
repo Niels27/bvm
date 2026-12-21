@@ -1,9 +1,12 @@
 fn main() {
-    // Embed the app icon; Explorer, the taskbar and shortcuts read it from the exe, the tray loads it by id 1.
+    // Embed the app icon; Explorer, the taskbar and shortcuts read it from the exe, the tray loads its own variant (id 2).
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon_with_id("assets/earshot.ico", "1");
+        // Tray variant: no tile, bars edge to edge, so it matches the size of other tray icons.
+        res.set_icon_with_id("assets/tray.ico", "2");
         res.compile().expect("embedding the icon resource");
     }
     println!("cargo:rerun-if-changed=assets/earshot.ico");
+    println!("cargo:rerun-if-changed=assets/tray.ico");
 }
