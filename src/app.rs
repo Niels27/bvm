@@ -306,6 +306,7 @@ impl App {
         let is_master = app.key == MASTER_KEY;
         let mut changed = None;
         let mut toggled = false;
+        let mut slider_y = 0.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             app_icon(ui, icon, &app.name, is_master);
@@ -325,9 +326,15 @@ impl App {
                 });
                 let (new, handle) = level_slider(ui, &app.name, value, level, app.muted);
                 changed = new;
+                slider_y = handle.y;
                 self.handles.insert(app.key.clone(), handle);
             });
-            toggled = mute_button(ui, app.muted, &app.name, false, 26.0);
+            // On the slider's line, like the device icons.
+            ui.allocate_ui_with_layout(Vec2::new(26.0, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space((slider_y - 13.0 - ui.cursor().top()).max(0.0));
+                toggled = mute_button(ui, app.muted, &app.name, false, 26.0);
+            });
         });
         ui.add_space(8.0);
 
@@ -370,7 +377,7 @@ impl App {
             }
             for d in list {
                 let testing = snap.mic_test.as_deref() == Some(d.id.as_str());
-                self.device_row(ui, d, favorites.contains(&d.id), testing);
+                self.device_row(ui, d, favorites.contains(&d.id), testing, show_disabled);
             }
             ui.add_space(6.0);
         }
@@ -378,15 +385,15 @@ impl App {
 
     /// One device: default dot, name and value, slider with live level, then star, test,
     /// spatial sound or enhancements, Windows settings and mute. Right-click to enable or disable.
-    fn device_row(&mut self, ui: &mut egui::Ui, d: &DeviceRow, favorite: bool, testing: bool) {
+    fn device_row(&mut self, ui: &mut egui::Ui, d: &DeviceRow, favorite: bool, testing: bool, show_disabled: bool) {
         let key = device_key(&d.id);
         let value = self.shown_value(&key, d.volume);
         let level = self.levels.get(&key).copied().unwrap_or(0.0);
         let kind = if d.input { "input" } else { "output" };
         let mut actions: Vec<Cmd> = Vec::new();
         let (mut star, mut settings) = (false, false);
-        // Vertical centre of the slider within the row, measured once it is laid out.
-        let mut slider_y = 27.0;
+        // Screen y of the slider's centre, measured once it is laid out.
+        let mut slider_y = 0.0;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let dot_tip = if d.default { format!("Default {kind}") } else { format!("Make this the default {kind}") };
@@ -414,7 +421,7 @@ impl App {
                         self.overrides.insert(key.clone(), (v, Instant::now()));
                         actions.push(Cmd::DeviceVolume(d.id.clone(), v));
                     }
-                    slider_y = handle.y - ui.max_rect().top();
+                    slider_y = handle.y;
                     self.handles.insert(key.clone(), handle);
                 }
             });
@@ -428,8 +435,17 @@ impl App {
                 return;
             }
             // Icons sit on the slider's line, not centred between the name and the slider.
-            ui.allocate_ui_with_layout(Vec2::new(5.0 * ICON + 8.0, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.add_space((slider_y - ICON / 2.0).max(0.0));
+            ui.allocate_ui_with_layout(Vec2::new(5.0 * ICON + 8.0, 38.0), egui::Layout::top_down(egui::Align::Max), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // With disabled devices shown, enabled ones can be disabled again from here, on the name's line.
+                if show_disabled {
+                    let label = egui::Label::new(RichText::new("Disable").size(11.0).color(TEXT_DIM)).sense(Sense::click());
+                    let resp = ui.add(label).on_hover_text(format!("Disable this {kind} in Windows"));
+                    if resp.clicked() {
+                        actions.push(Cmd::SetEnabled(d.id.clone(), false));
+                    }
+                }
+                ui.add_space((slider_y - ICON / 2.0 - ui.cursor().top()).max(0.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                             let star_tip = if favorite { "Starred: the switcher tray icon cycles through starred outputs" } else { "Star" };

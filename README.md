@@ -16,7 +16,7 @@ Unlike the Windows mixer and EarTrumpet, SAM remembers each app's volume itself 
 
 ## Devices
 
-The Devices tab lists outputs first, then microphones. Tick "Show disabled" to also list devices that are disabled in Windows; click Enable on one to turn it back on, or right-click any device to disable it. Each row has:
+The Devices tab lists outputs first, then microphones. Tick "Show disabled" to also list devices that are disabled in Windows; click Enable on one to turn it back on, or Disable above the icons of an enabled one to turn it off. Right-clicking a device does the same. Each row has:
 
 - a dot on the left, filled for the current default device. Click an empty dot to make that device the default for everything (apps, games, and calls).
 - the device's own volume slider with a live level, and a mute button.
