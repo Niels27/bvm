@@ -19,6 +19,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use windows::Win32::Foundation::HWND;
 
 pub const WIDTH: f32 = 418.0;
+/// Space kept free on the right of the list for the scroll bar.
+const SCROLL_GUTTER: f32 = 22.0;
 /// Size of the small round icon buttons in device rows.
 const ICON: f32 = 22.0;
 const BG: Color32 = Color32::from_rgb(28, 28, 32);
@@ -281,7 +283,7 @@ impl App {
     fn mixer(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         if let Some((v, m)) = snap.master {
             let row = AppRow { key: MASTER_KEY.into(), name: "Master volume".into(), volume: v, muted: m };
-            self.row(ui, &row, None);
+            self.row(ui, &row, None, false);
             ui.add_space(2.0);
             ui.separator();
             ui.add_space(6.0);
@@ -293,20 +295,44 @@ impl App {
             return;
         }
         let ctx = ui.ctx().clone();
-        for app in &snap.apps {
+        let (hidden_apps, mut show_hidden) = {
+            let cfg = self.overlay.shared.config.lock().unwrap();
+            (cfg.hidden_apps.clone(), cfg.show_hidden)
+        };
+        let (hidden, shown): (Vec<&AppRow>, Vec<&AppRow>) = snap.apps.iter().partition(|a| hidden_apps.contains(&a.key));
+        for app in shown {
             let icon = self.texture(&ctx, &app.key);
-            self.row(ui, app, icon.as_ref());
+            self.row(ui, app, icon.as_ref(), false);
+        }
+        if hidden.is_empty() {
+            return;
+        }
+        let label = RichText::new(format!("Show hidden ({})", hidden.len())).size(12.0).color(TEXT_DIM);
+        if ui.checkbox(&mut show_hidden, label).changed() {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            cfg.show_hidden = show_hidden;
+            config::save(&cfg);
+        }
+        ui.add_space(8.0);
+        if show_hidden {
+            for app in hidden {
+                let icon = self.texture(&ctx, &app.key);
+                self.row(ui, app, icon.as_ref(), true);
+            }
         }
     }
 
     /// One app: icon, name and value, slim slider with live level, mute button.
-    fn row(&mut self, ui: &mut egui::Ui, app: &AppRow, icon: Option<&TextureHandle>) {
+    /// Hovering shows an eye after the name to hide it; a hidden row offers "Unhide" there instead.
+    fn row(&mut self, ui: &mut egui::Ui, app: &AppRow, icon: Option<&TextureHandle>, hidden: bool) {
         let value = self.shown_value(&app.key, app.volume);
         let level = self.levels.get(&app.key).copied().unwrap_or(0.0);
         let is_master = app.key == MASTER_KEY;
         let mut changed = None;
         let mut toggled = false;
         let mut slider_y = 0.0;
+        let mut set_hidden = false;
+        let hovered = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0)));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             app_icon(ui, icon, &app.name, is_master);
@@ -320,7 +346,20 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(pct).size(12.0).color(TEXT_DIM).monospace());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(TEXT)).truncate());
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            // Room for what follows the name, so a long name truncates before it.
+                            let room = if is_master { 0.0 } else if hidden { 52.0 } else { 26.0 };
+                            let color = if hidden { TEXT_DIM } else { TEXT };
+                            ui.scope(|ui| {
+                                ui.set_max_width(ui.available_width() - room);
+                                ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(color)).truncate());
+                            });
+                            if hidden {
+                                let link = egui::Label::new(RichText::new("Unhide").size(11.5).color(ACCENT)).sense(Sense::click());
+                                set_hidden = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            } else if !is_master {
+                                set_hidden = hide_button(ui, hovered);
+                            }
                         });
                     });
                 });
@@ -344,6 +383,15 @@ impl App {
         }
         if toggled {
             self.send(if is_master { Cmd::MasterMute(!app.muted) } else { Cmd::Mute(app.key.clone(), !app.muted) });
+        }
+        if set_hidden {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            if hidden {
+                cfg.hidden_apps.retain(|k| k != &app.key);
+            } else {
+                cfg.hidden_apps.push(app.key.clone());
+            }
+            config::save(&cfg);
         }
     }
 
@@ -921,6 +969,8 @@ impl eframe::App for App {
                 ui.add_space(6.0);
             }
             let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+                // The scroll bar floats over the content; keep the right-hand buttons clear of it.
+                ui.set_max_width(ui.available_width() - SCROLL_GUTTER);
                 if self.settings_open {
                     self.settings(ui)
                 } else if self.devices_tab {
@@ -1405,6 +1455,24 @@ fn pretty(spec: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" + ")
+}
+
+/// Eye after an app's name. Always takes its space, so the name doesn't jump; drawn while the
+/// row is hovered (or the button has keyboard focus).
+fn hide_button(ui: &mut egui::Ui, row_hovered: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Hide"));
+    if row_hovered || resp.has_focus() {
+        let color = if resp.hovered() { Color32::WHITE } else { TEXT_DIM };
+        let (p, c) = (ui.painter(), rect.center());
+        let lid = |up: f32| -> Vec<Pos2> {
+            (-6..=6).map(|i| i as f32 / 6.0).map(|t| Pos2::new(c.x + 7.5 * t, c.y + up * 4.5 * (1.0 - t * t))).collect()
+        };
+        p.add(egui::Shape::line(lid(-1.0), Stroke::new(1.3, color)));
+        p.add(egui::Shape::line(lid(1.0), Stroke::new(1.3, color)));
+        p.circle_filled(c, 2.0, color);
+    }
+    resp.on_hover_text("Hide").on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// Red "Disable" text centred over a device's icons, on a soft red pill while hovered.

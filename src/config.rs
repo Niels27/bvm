@@ -78,6 +78,10 @@ pub struct Config {
     pub legacy_sound_settings: bool,
     /// The Devices tab also lists devices disabled in Windows.
     pub show_disabled: bool,
+    /// Apps (by exe name) left out of the Volume list. Their volume is still restored.
+    pub hidden_apps: Vec<String>,
+    /// The Volume tab also lists the hidden apps.
+    pub show_hidden: bool,
     /// Index into `profiles` of the active profile.
     pub profile: usize,
     pub profiles: Vec<Volumes>,
@@ -106,6 +110,8 @@ impl Default for Config {
             switch_custom: Vec::new(),
             legacy_sound_settings: false,
             show_disabled: false,
+            hidden_apps: Vec::new(),
+            show_hidden: false,
             profile: 0,
             profiles: vec![Volumes::new(); PROFILES],
             rules: Vec::new(),
