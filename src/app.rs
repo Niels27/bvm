@@ -897,57 +897,85 @@ impl App {
             }
         }
         ui.add_space(gap);
-        if ui.button("Quit SAM").clicked() {
-            self.overlay.remember_position();
-            quit(&self.overlay.shared);
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            let quit_button = egui::Button::new(RichText::new("Quit SAM").color(Color32::WHITE))
+                .fill(Color32::from_rgb(176, 58, 52))
+                .min_size(Vec2::new(90.0, 28.0));
+            if ui.add(quit_button).clicked() {
+                self.overlay.remember_position();
+                quit(&self.overlay.shared);
+            }
+        });
     }
 
+    /// The app rules as a card: one row per rule and a last row to add one, in three aligned columns.
     fn rules(&mut self, ui: &mut egui::Ui) {
-        let mut cfg = self.overlay.shared.config.lock().unwrap();
-        let mut remove = None;
-        let mut changed = false;
-        for (i, rule) in cfg.rules.iter_mut().enumerate() {
+        const NAME_W: f32 = 180.0;
+        const PICK_W: f32 = 52.0;
+        const BUTTON_W: f32 = 68.0;
+        const ROW_H: f32 = 26.0;
+        let card = egui::Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(10).inner_margin(8);
+        card.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().interact_size.y = ROW_H;
+            ui.spacing_mut().item_spacing.y = 6.0;
+
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            let mut remove = None;
+            let mut changed = false;
+            for (i, rule) in cfg.rules.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let cell = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(Vec2::new(NAME_W, ROW_H), cell, |ui| {
+                        ui.set_min_width(NAME_W);
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(&rule.exe).color(TEXT)).truncate());
+                    });
+                    changed |= profile_combo(ui, ("rule", i), &mut rule.profile);
+                    let button = egui::Button::new("Remove").fill(DANGER.gamma_multiply(0.35));
+                    if ui.add_sized([BUTTON_W, ROW_H], button).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                cfg.rules.remove(i);
+                changed = true;
+            }
+            if changed {
+                config::save(&cfg);
+            }
+            drop(cfg);
+
+            if let Some(path) = self.overlay.picked_exe.lock().unwrap().take() {
+                self.new_rule_exe = path.rsplit('\\').next().unwrap_or_default().to_lowercase();
+            }
             ui.horizontal(|ui| {
-                ui.add_sized([150.0, 22.0], egui::Label::new(RichText::new(&rule.exe).color(TEXT)).truncate());
-                changed |= profile_combo(ui, ("rule", i), &mut rule.profile);
-                if ui.add(egui::Button::new("Remove").fill(DANGER.gamma_multiply(0.35))).clicked() {
-                    remove = Some(i);
+                let field_w = NAME_W - PICK_W - ui.spacing().item_spacing.x;
+                let edit = egui::TextEdit::singleline(&mut self.new_rule_exe)
+                    .hint_text("game.exe")
+                    .align(egui::Align2::LEFT_CENTER);
+                let field = ui.add_sized([field_w, ROW_H], edit);
+                self.running_apps_list(ui, &field);
+                let pick = ui.add_sized([PICK_W, ROW_H], egui::Button::new("Pick"));
+                if pick.on_hover_text("Choose a program file in Explorer").clicked() {
+                    self.pick_exe();
+                }
+                profile_combo(ui, "new_rule", &mut self.new_rule_profile);
+                if ui.add_sized([BUTTON_W, ROW_H], egui::Button::new("Add")).clicked() {
+                    match valid_exe(&self.new_rule_exe) {
+                        Some(exe) => {
+                            let mut cfg = self.overlay.shared.config.lock().unwrap();
+                            cfg.rules.retain(|r| r.exe != exe);
+                            cfg.rules.push(Rule { exe, profile: self.new_rule_profile });
+                            config::save(&cfg);
+                            self.new_rule_exe.clear();
+                            self.error = None;
+                        }
+                        None => self.error = Some("Enter a program name ending in .exe, like game.exe.".into()),
+                    }
                 }
             });
-        }
-        if let Some(i) = remove {
-            cfg.rules.remove(i);
-            changed = true;
-        }
-        if changed {
-            config::save(&cfg);
-        }
-        drop(cfg);
-
-        if let Some(path) = self.overlay.picked_exe.lock().unwrap().take() {
-            self.new_rule_exe = path.rsplit('\\').next().unwrap_or_default().to_lowercase();
-        }
-        ui.horizontal(|ui| {
-            let field = ui.add(egui::TextEdit::singleline(&mut self.new_rule_exe).hint_text("game.exe").desired_width(110.0));
-            self.running_apps_list(ui, &field);
-            if ui.button("Pick").on_hover_text("Choose a program file in Explorer").clicked() {
-                self.pick_exe();
-            }
-            profile_combo(ui, "new_rule", &mut self.new_rule_profile);
-            if ui.button("Add").clicked() {
-                match valid_exe(&self.new_rule_exe) {
-                    Some(exe) => {
-                        let mut cfg = self.overlay.shared.config.lock().unwrap();
-                        cfg.rules.retain(|r| r.exe != exe);
-                        cfg.rules.push(Rule { exe, profile: self.new_rule_profile });
-                        config::save(&cfg);
-                        self.new_rule_exe.clear();
-                        self.error = None;
-                    }
-                    None => self.error = Some("Enter a program name ending in .exe, like game.exe.".into()),
-                }
-            }
         });
     }
 

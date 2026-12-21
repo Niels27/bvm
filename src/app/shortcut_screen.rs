@@ -3,7 +3,7 @@
 use super::{App, Overlay, heading, pretty, text_link};
 use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Shortcut};
 use crate::{shortcuts, win};
-use eframe::egui::{self, RichText, Vec2};
+use eframe::egui::{self, Color32, RichText, Vec2};
 use global_hotkey::hotkey::HotKey;
 
 /// Which shortcut the next key press is recorded for.
@@ -171,7 +171,16 @@ impl App {
         } else {
             pretty(keys)
         };
-        let button = egui::Button::new(RichText::new(text).size(12.0).monospace()).min_size(size).truncate();
+        let mut label = RichText::new(text).size(12.0).monospace();
+        // A set shortcut is filled in the icon's blue, so it reads as active.
+        let set = !keys.is_empty() && !recording;
+        if set {
+            label = label.color(Color32::WHITE);
+        }
+        let mut button = egui::Button::new(label).min_size(size).truncate();
+        if set {
+            button = button.fill(super::ACCENT.gamma_multiply(0.45));
+        }
         if ui.add_sized(size, button).on_hover_text("Click, then press a key or key combination").clicked() && !recording {
             self.start_capture(target);
         }
