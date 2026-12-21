@@ -142,6 +142,22 @@ pub fn migrate_autostart() {
     }
 }
 
+fn dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+    let mut data = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, subkey, value, RRF_RT_REG_DWORD, None, Some((&raw mut data).cast()), Some(&mut size)) };
+    (r == ERROR_SUCCESS).then_some(data)
+}
+
+/// Windows' app mode (true for light) and the accent color the user picked, if it can be read.
+pub fn system_theme() -> (bool, Option<[u8; 3]>) {
+    let light = dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme")).is_some_and(|v| v != 0);
+    // Stored as 0xAABBGGRR.
+    let accent = dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"), w!("AccentColorMenu"))
+        .map(|c| [c as u8, (c >> 8) as u8, (c >> 16) as u8]);
+    (light, accent)
+}
+
 pub fn autostart_enabled() -> bool {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS }
 }

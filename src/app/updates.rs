@@ -1,8 +1,8 @@
 //! When to look for a new release, and how the panel offers and installs it.
 
-use super::{ACCENT, Overlay, TEXT_DIM, quit, text_link};
+use super::{Overlay, accent, quit, strong, text_dim, text_link};
 use crate::{config, update};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -145,9 +145,9 @@ pub fn prompt(ui: &mut egui::Ui, overlay: &Arc<Overlay>) {
     if !release.important || updates.later.load(Ordering::Relaxed) || updates.state.lock().unwrap().skip == release.version {
         return;
     }
-    egui::Frame::new().fill(ACCENT.gamma_multiply(0.18)).corner_radius(10).inner_margin(8).show(ui, |ui| {
+    egui::Frame::new().fill(accent().gamma_multiply(0.18)).corner_radius(10).inner_margin(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(format!("Version {} has an important fix.", release.version)).color(Color32::WHITE));
+        ui.label(RichText::new(format!("Version {} has an important fix.", release.version)).color(strong()));
         ui.horizontal(|ui| {
             if ui.button("Update now").clicked() {
                 updates.later.store(true, Ordering::Relaxed);
@@ -174,7 +174,7 @@ pub fn prompt(ui: &mut egui::Ui, overlay: &Arc<Overlay>) {
 
 /// The version and update controls at the bottom of Settings.
 pub fn footer(ui: &mut egui::Ui, overlay: &Arc<Overlay>) {
-    ui.label(RichText::new(format!("Version {}", update::current())).size(12.0).color(TEXT_DIM));
+    ui.label(RichText::new(format!("Version {}", update::current())).size(12.0).color(text_dim()));
     match overlay.updates.available() {
         Some(r) => {
             if text_link(ui, &format!("Update to {}", r.version)).clicked() {
@@ -188,17 +188,15 @@ pub fn footer(ui: &mut egui::Ui, overlay: &Arc<Overlay>) {
             }
         }
     }
+    let mut cfg = overlay.shared.config.lock().unwrap();
+    if ui.checkbox(&mut cfg.check_updates, "Daily").on_hover_text("Look for a new version once a day").changed() {
+        config::save(&cfg);
+    }
 }
 
-/// The "check daily" checkbox and the answer to the last request.
+/// The answer to the last request.
 pub fn settings(ui: &mut egui::Ui, overlay: &Overlay) {
-    {
-        let mut cfg = overlay.shared.config.lock().unwrap();
-        if ui.checkbox(&mut cfg.check_updates, "Check for updates daily").changed() {
-            config::save(&cfg);
-        }
-    }
     if let Some(status) = overlay.updates.status.lock().unwrap().clone() {
-        ui.label(RichText::new(status).size(12.0).color(TEXT_DIM));
+        ui.label(RichText::new(status).size(12.0).color(text_dim()));
     }
 }

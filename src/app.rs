@@ -1,13 +1,15 @@
 //! The overlay panel: profile bar, mixer, settings, global shortcut and tray icon.
 
 mod shortcut_screen;
+mod theme;
 mod updates;
 use shortcut_screen::Capture;
+use theme::{accent, bg, card, danger, shade, strong, text, text_dim, track};
 
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
 use crate::devices::{self, DeviceRow};
 use crate::spatial;
-use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget, SwitchMode};
+use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget, SwitchMode, Theme};
 use crate::update;
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
@@ -28,12 +30,6 @@ pub const WIDTH: f32 = 418.0;
 const DEVICE_ICONS: f32 = 4.0 * ICON + 3.0 * 2.0;
 /// Size of the small round icon buttons in device rows.
 const ICON: f32 = 22.0;
-const BG: Color32 = Color32::from_rgb(28, 28, 32);
-const TRACK: Color32 = Color32::from_rgb(46, 46, 53);
-const ACCENT: Color32 = Color32::from_rgb(63, 169, 245);
-const TEXT: Color32 = Color32::from_rgb(222, 222, 228);
-const TEXT_DIM: Color32 = Color32::from_rgb(141, 141, 150);
-const DANGER: Color32 = Color32::from_rgb(255, 122, 110);
 const MAX_BODY_HEIGHT: f32 = 504.0;
 const SETTINGS_BODY_HEIGHT: f32 = 700.0;
 /// Seconds for a bar to glide to a new value (profile switch, outside change).
@@ -149,6 +145,8 @@ pub struct App {
     overlay: Arc<Overlay>,
     hotkeys: GlobalHotKeyManager,
     hotkey: Option<HotKey>,
+    theme_applied: Option<Theme>,
+    theme_checked: Instant,
     hotkey_id: Arc<AtomicU32>,
     textures: HashMap<String, TextureHandle>,
     /// Slider values the user just set, shown until the audio thread catches up (avoids jitter while dragging).
@@ -250,6 +248,8 @@ impl App {
             overlay: overlay.clone(),
             hotkeys: GlobalHotKeyManager::new()?,
             hotkey: None,
+            theme_applied: None,
+            theme_checked: Instant::now(),
             hotkey_id,
             textures: HashMap::new(),
             overrides: HashMap::new(),
@@ -373,7 +373,7 @@ impl App {
         }
         if snap.apps.is_empty() {
             ui.add_space(6.0);
-            ui.label(RichText::new("No apps are using audio right now.").color(TEXT_DIM));
+            ui.label(RichText::new("No apps are using audio right now.").color(text_dim()));
             ui.add_space(6.0);
             return;
         }
@@ -423,7 +423,7 @@ impl App {
                 let card = Rect::from_min_max(rect.min - Vec2::new(8.0, 4.0), Pos2::new(rect.right() + 6.0, rect.top() + 43.0));
                 let shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(120) };
                 ui.painter().add(shadow.as_shape(card, CornerRadius::same(10)));
-                ui.painter().rect_filled(card, CornerRadius::same(10), Color32::from_gray(48));
+                ui.painter().rect_filled(card, CornerRadius::same(10), shade(48));
                 ui.scroll_to_rect(card, None);
             }
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&app.key).max_rect(rect));
@@ -488,18 +488,18 @@ impl App {
                     ui.set_width(body_w);
                     let pct = format!("{}", (value * 100.0).round() as i32);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(pct).size(12.0).color(TEXT_DIM).monospace());
+                        ui.label(RichText::new(pct).size(12.0).color(text_dim()).monospace());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             // Room for what follows the name, so a long name truncates before it.
                             let room = if is_master { 0.0 } else if hidden { 52.0 } else { 26.0 };
-                            let color = if hidden { TEXT_DIM } else { TEXT };
+                            let color = if hidden { text_dim() } else { text() };
                             ui.scope(|ui| {
                                 ui.set_max_width(ui.available_width() - room);
                                 ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(color)).truncate());
                             });
                             if hidden {
-                                let link = egui::Label::new(RichText::new("Unhide").size(11.5).color(ACCENT)).sense(Sense::click());
+                                let link = egui::Label::new(RichText::new("Unhide").size(11.5).color(accent())).sense(Sense::click());
                                 set_hidden = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                             } else if !is_master {
                                 set_hidden = hide_button(ui, hovered);
@@ -576,7 +576,7 @@ impl App {
                 let list: Vec<&DeviceRow> =
                     snap.devices.iter().filter(|d| d.input == input && (d.enabled || show_disabled)).collect();
                 if list.is_empty() {
-                    ui.label(RichText::new(empty).color(TEXT_DIM));
+                    ui.label(RichText::new(empty).color(text_dim()));
                 }
                 for d in list {
                     let testing = snap.mic_test.as_deref() == Some(d.id.as_str());
@@ -613,9 +613,9 @@ impl App {
                     ui.set_width(body_w);
                     let pct = if d.enabled { format!("{}", (value * 100.0).round() as i32) } else { "Disabled".into() };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(pct).size(12.0).color(TEXT_DIM).monospace());
+                        ui.label(RichText::new(pct).size(12.0).color(text_dim()).monospace());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let color = if !d.enabled { TEXT_DIM } else if d.default { Color32::WHITE } else { TEXT };
+                            let color = if !d.enabled { text_dim() } else if d.default { strong() } else { text() };
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let can_star = !d.input && d.enabled;
                             ui.scope(|ui| {
@@ -632,7 +632,7 @@ impl App {
                                 if selectable {
                                     if resp.hovered() {
                                         let y = resp.rect.bottom() - 1.0;
-                                        ui.painter().hline(resp.rect.x_range(), y, Stroke::new(1.0, ACCENT));
+                                        ui.painter().hline(resp.rect.x_range(), y, Stroke::new(1.0, accent()));
                                     }
                                     egui::Popup::context_menu(&resp).show(|ui| device_menu_items(ui, d, &mut actions));
                                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -681,7 +681,7 @@ impl App {
                     }
                     if d.input {
                         let tip = if testing { "Stop the mic test" } else { "Test: speak and watch the bar" };
-                        let paint = |p: &egui::Painter, c, color| paint_mic_test(p, c, if testing { ACCENT } else { color });
+                        let paint = |p: &egui::Painter, c, color| paint_mic_test(p, c, if testing { accent() } else { color });
                         if icon_button(ui, tip, paint).clicked() {
                             actions.push(Cmd::MicTest((!testing).then(|| d.id.clone())));
                         }
@@ -733,12 +733,12 @@ impl App {
             (Some(_), None) => "Spatial sound".to_string(),
         };
         let resp = icon_response(ui, &tip, |p, c, color| {
-            let color = if on { ACCENT } else if d.spatial.is_none() { Color32::from_gray(80) } else { color };
+            let color = if on { accent() } else if d.spatial.is_none() { shade(80) } else { color };
             paint_surround(p, c, color);
         });
         let Some(sp) = &d.spatial else { return };
         egui::Popup::menu(&resp).show(|ui| {
-            ui.label(RichText::new("Spatial sound").size(12.0).color(TEXT_DIM));
+            ui.label(RichText::new("Spatial sound").size(12.0).color(text_dim()));
             for (label, id) in &sp.formats {
                 if ui.selectable_label(id.eq_ignore_ascii_case(&sp.current), label).clicked() {
                     actions.push(Cmd::Spatial(d.id.clone(), id.clone()));
@@ -756,14 +756,14 @@ impl App {
             _ => "Enhancements".to_string(),
         };
         let resp = icon_response(ui, &tip, |p, c, color| {
-            let color = if on { ACCENT } else if d.effects.is_empty() { Color32::from_gray(80) } else { color };
+            let color = if on { accent() } else if d.effects.is_empty() { shade(80) } else { color };
             paint_wave(p, c, color);
         });
         if d.effects.is_empty() {
             return;
         }
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.label(RichText::new("Enhancements").size(12.0).color(TEXT_DIM));
+            ui.label(RichText::new("Enhancements").size(12.0).color(text_dim()));
             for fx in &d.effects {
                 let mut checked = fx.on;
                 if ui.checkbox(&mut checked, &fx.name).changed() {
@@ -805,7 +805,7 @@ impl App {
         ui.label(
             RichText::new("Switch profile while an app is running. When it closes, the profile you had before comes back.")
                 .size(12.0)
-                .color(TEXT_DIM),
+                .color(text_dim()),
         );
         ui.add_space(4.0);
         self.rules(ui);
@@ -825,14 +825,14 @@ impl App {
             if cfg.switcher_tray {
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
-                    ui.label(RichText::new("Click cycles").color(TEXT_DIM));
+                    ui.label(RichText::new("Click cycles").color(text_dim()));
                     ui.radio_value(&mut cfg.switch_mode, SwitchMode::Favorites, "Favorites")
                         .on_hover_text("The outputs you starred on the Devices tab");
                     ui.radio_value(&mut cfg.switch_mode, SwitchMode::All, "All devices");
                     let custom = ui.radio_value(&mut cfg.switch_mode, SwitchMode::Custom, "Custom")
                         .on_hover_text("Pick which outputs");
                     egui::Popup::menu(&custom).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        ui.label(RichText::new("Outputs to cycle through").size(12.0).color(TEXT_DIM));
+                        ui.label(RichText::new("Outputs to cycle through").size(12.0).color(text_dim()));
                         for d in &outputs {
                             let mut on = cfg.switch_custom.contains(&d.id);
                             if ui.checkbox(&mut on, &d.name).changed() {
@@ -878,12 +878,24 @@ impl App {
             .clone();
         let mut cfg = self.overlay.shared.config.lock().unwrap();
         let before = cfg.clone();
+        ui.horizontal(|ui| {
+            ui.label("Theme");
+            egui::ComboBox::from_id_salt("theme")
+                .selected_text(cfg.theme.label())
+                .show_ui(ui, |ui| {
+                    for t in Theme::ALL {
+                        ui.selectable_value(&mut cfg.theme, t, t.label());
+                    }
+                })
+                .response
+                .on_hover_text("Windows follows the system's light or dark mode and its accent color");
+        });
         if let Some(tex) = classic_icon {
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut cfg.classic_tray_icon, "Use the classic Windows volume icon in the tray").changed() {
                     set_tray_icon(cfg.classic_tray_icon);
                 }
-                ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))));
+                ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))).tint(if theme::light() { text() } else { Color32::WHITE }));
             });
         }
         ui.horizontal(|ui| {
@@ -963,7 +975,7 @@ impl App {
         const PICK_W: f32 = 52.0;
         const BUTTON_W: f32 = 68.0;
         const ROW_H: f32 = 26.0;
-        let card = egui::Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(10).inner_margin(8);
+        let card = egui::Frame::new().fill(card()).corner_radius(10).inner_margin(8);
         card.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().interact_size.y = ROW_H;
@@ -978,10 +990,10 @@ impl App {
                     ui.allocate_ui_with_layout(Vec2::new(NAME_W, ROW_H), cell, |ui| {
                         ui.set_min_width(NAME_W);
                         ui.add_space(4.0);
-                        ui.add(egui::Label::new(RichText::new(&rule.exe).color(TEXT)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&rule.exe).color(text())).truncate());
                     });
                     changed |= profile_combo(ui, ("rule", i), &mut rule.profile);
-                    let button = egui::Button::new("Remove").fill(DANGER.gamma_multiply(0.35));
+                    let button = egui::Button::new("Remove").fill(danger().gamma_multiply(0.35));
                     if ui.add_sized([BUTTON_W, ROW_H], button).clicked() {
                         remove = Some(i);
                     }
@@ -1104,10 +1116,23 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        bg().to_normalized_gamma_f32()
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Windows' own mode and accent can change at any time; look again every few seconds.
+        let theme = self.overlay.shared.config.lock().unwrap().theme;
+        let changed = self.theme_applied != Some(theme);
+        if changed || (theme == Theme::Windows && self.theme_checked.elapsed() > Duration::from_secs(3)) {
+            self.theme_checked = Instant::now();
+            let look = theme::resolve(theme);
+            if changed || look != theme::current() {
+                theme::set(look);
+                style(ctx);
+                ctx.request_repaint();
+            }
+            self.theme_applied = Some(theme);
+        }
         self.frames += 1;
         if self.frames == 2 {
             if self.start_visible { self.overlay.show(false) } else { self.overlay.hide() }
@@ -1188,7 +1213,7 @@ impl eframe::App for App {
                     ui.set_height(28.0);
                     if self.settings_open {
                         let title = if self.shortcuts_open { "More shortcuts" } else { "Settings" };
-                        ui.label(RichText::new(title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(title).size(15.0).color(text()));
                     } else {
                         if tab_button(ui, "Volume", !self.devices_tab).clicked() {
                             self.devices_tab = false;
@@ -1207,7 +1232,7 @@ impl eframe::App for App {
                         let gear = ui.add(header_button(icon, 15.0)).on_hover_text(tip);
                     if !self.settings_open && self.overlay.updates.available().is_some() {
                         // A dot on the gear says there is a newer version.
-                        ui.painter().circle_filled(gear.rect.right_top() + Vec2::new(-6.0, 6.0), 3.0, ACCENT);
+                        ui.painter().circle_filled(gear.rect.right_top() + Vec2::new(-6.0, 6.0), 3.0, accent());
                     }
                     if gear.clicked() {
                             self.cancel_capture();
@@ -1240,7 +1265,7 @@ impl eframe::App for App {
             }
             if let Some(e) = &self.error {
                 ui.set_max_width(WIDTH - 32.0);
-                ui.colored_label(DANGER, e);
+                ui.colored_label(danger(), e);
                 ui.add_space(6.0);
             }
             // Settings may grow taller than the lists, so the default setup fits without a scroll bar.
@@ -1340,12 +1365,12 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
     let track_h = 8.0;
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
     let radius = CornerRadius::same(4);
-    p.rect_filled(track, radius, TRACK);
+    p.rect_filled(track, radius, self::track());
     let fill_w = track.width() * shown;
     if fill_w > 0.5 {
         let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, track_h));
         let (dim, bright) =
-            if muted { (Color32::from_gray(78), Color32::from_gray(78)) } else { (ACCENT.gamma_multiply(0.42), ACCENT) };
+            if muted { (shade(78), shade(78)) } else { (accent().gamma_multiply(0.42), accent()) };
         p.rect_filled(fill, radius, dim);
         let live_w = if muted { 0.0 } else { fill_w * level.clamp(0.0, 1.0) };
         if live_w > 0.5 {
@@ -1355,9 +1380,9 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
     let handle_h = egui::lerp(14.0..=18.0, hot);
     let x = (track.left() + fill_w).clamp(track.left() + 2.0, track.right() - 2.0);
     let handle = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(4.0, handle_h));
-    p.rect_filled(handle, CornerRadius::same(2), Color32::WHITE);
+    p.rect_filled(handle, CornerRadius::same(2), strong());
     if resp.has_focus() {
-        p.rect_stroke(track.expand(3.0), CornerRadius::same(6), Stroke::new(1.0, ACCENT), egui::StrokeKind::Outside);
+        p.rect_stroke(track.expand(3.0), CornerRadius::same(6), Stroke::new(1.0, accent()), egui::StrokeKind::Outside);
     }
     let pct = (target * 100.0).round() as f64;
     resp.widget_info(|| egui::WidgetInfo::slider(true, pct, format!("{name} volume")));
@@ -1369,9 +1394,9 @@ fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str, mic: bool, size: f32)
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let p = ui.painter();
     if resp.hovered() || resp.has_focus() {
-        p.circle_filled(rect.center(), size / 2.0, Color32::from_gray(48));
+        p.circle_filled(rect.center(), size / 2.0, shade(48));
     }
-    let color = if muted { DANGER } else if resp.hovered() { TEXT } else { TEXT_DIM };
+    let color = if muted { danger() } else if resp.hovered() { text() } else { text_dim() };
     if mic { paint_mic(p, rect.center(), color, muted) } else { paint_speaker(p, rect.center(), color, muted) }
     let tip = if muted { "Unmute" } else { "Mute" };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{tip} {name}")));
@@ -1387,9 +1412,9 @@ fn icon_response(ui: &mut egui::Ui, tip: &str, paint: impl FnOnce(&egui::Painter
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::click());
     let p = ui.painter();
     if resp.hovered() || resp.has_focus() {
-        p.circle_filled(rect.center(), ICON / 2.0, Color32::from_gray(48));
+        p.circle_filled(rect.center(), ICON / 2.0, shade(48));
     }
-    paint(p, rect.center(), if resp.hovered() { TEXT } else { TEXT_DIM });
+    paint(p, rect.center(), if resp.hovered() { text() } else { text_dim() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     resp.on_hover_text(tip)
 }
@@ -1400,9 +1425,9 @@ fn default_dot(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
     let p = ui.painter();
     let c = rect.center();
     if on {
-        p.circle_filled(c, 5.5, ACCENT);
+        p.circle_filled(c, 5.5, accent());
     } else {
-        let color = if resp.hovered() && enabled { TEXT } else { Color32::from_gray(if enabled { 90 } else { 60 }) };
+        let color = if resp.hovered() && enabled { text() } else { shade(if enabled { 90 } else { 60 }) };
         p.circle_stroke(c, 5.0, Stroke::new(1.5, color));
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, "Default device"));
@@ -1412,17 +1437,17 @@ fn default_dot(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
 /// Text tab in the header; the active one is bright with an accent underline.
 fn tab_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     let font = egui::FontId::proportional(15.0);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, TEXT);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, self::text());
     let size = galley.size() + Vec2::new(12.0, 10.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let color = if active { Color32::WHITE } else if resp.hovered() { TEXT } else { TEXT_DIM };
+    let color = if active { strong() } else if resp.hovered() { self::text() } else { text_dim() };
     if resp.hovered() && !active {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_gray(40));
+        ui.painter().rect_filled(rect, CornerRadius::same(6), shade(40));
     }
     ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0 - Vec2::new(0.0, 1.0), galley, color);
     if active {
         let line = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.bottom() - 2.0), Pos2::new(rect.right() - 6.0, rect.bottom()));
-        ui.painter().rect_filled(line, CornerRadius::same(1), ACCENT);
+        ui.painter().rect_filled(line, CornerRadius::same(1), accent());
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, text));
     resp
@@ -1549,12 +1574,12 @@ fn app_icon(ui: &mut egui::Ui, icon: Option<&TextureHandle>, name: &str, is_mast
         None => {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(7), Color32::from_gray(52));
+            p.rect_filled(rect, CornerRadius::same(7), shade(52));
             if is_master {
-                paint_speaker(p, rect.center() + Vec2::new(-1.0, 0.0), TEXT, false);
+                paint_speaker(p, rect.center() + Vec2::new(-1.0, 0.0), text(), false);
             } else {
                 let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), TEXT);
+                p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), text());
             }
         }
     }
@@ -1570,14 +1595,14 @@ fn profile_bar(ui: &mut egui::Ui, active: usize, width: f32) -> Option<usize> {
         let r = Rect::from_min_size(Pos2::new(rect.left() + i as f32 * (cell.x + gap), rect.top()), cell);
         let resp = ui.interact(r, ui.scope_id().with(("profile", i)), Sense::click());
         let fill = if i == active {
-            ACCENT
+            accent()
         } else if resp.hovered() {
-            Color32::from_gray(52)
+            shade(52)
         } else {
-            Color32::from_gray(40)
+            shade(40)
         };
         ui.painter().rect_filled(r, CornerRadius::same(6), fill);
-        let color = if i == active { Color32::WHITE } else if resp.hovered() { TEXT } else { TEXT_DIM };
+        let color = if i == active { Color32::WHITE } else if resp.hovered() { text() } else { text_dim() };
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *name, egui::FontId::proportional(13.0), color);
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == active, format!("Profile {name}"))
@@ -1603,7 +1628,7 @@ fn profile_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, 
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
+    ui.label(RichText::new(text).size(12.0).color(text_dim()));
     ui.add_space(2.0);
 }
 
@@ -1792,7 +1817,7 @@ fn hide_button(ui: &mut egui::Ui, row_hovered: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Hide"));
     if row_hovered || resp.has_focus() {
-        let color = if resp.hovered() { Color32::WHITE } else { TEXT_DIM };
+        let color = if resp.hovered() { strong() } else { text_dim() };
         let (p, c) = (ui.painter(), rect.center());
         let lid = |up: f32| -> Vec<Pos2> {
             (-6..=6).map(|i| i as f32 / 6.0).map(|t| Pos2::new(c.x + 7.5 * t, c.y + up * 4.5 * (1.0 - t * t))).collect()
@@ -1806,12 +1831,12 @@ fn hide_button(ui: &mut egui::Ui, row_hovered: bool) -> bool {
 
 /// A small clickable label: accent coloured, on a soft pill with a hand cursor while hovered.
 fn text_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.0), ACCENT);
+    let galley = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.0), accent());
     let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(14.0, 4.0), Sense::click());
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(8), ACCENT.gamma_multiply(0.22));
+        ui.painter().rect_filled(rect, CornerRadius::same(8), accent().gamma_multiply(0.22));
     }
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ACCENT);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, accent());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1823,9 +1848,9 @@ fn star_button(ui: &mut egui::Ui, favorite: bool, row_hovered: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     if favorite {
-        paint_star(ui.painter(), rect.center(), ACCENT, true);
+        paint_star(ui.painter(), rect.center(), accent(), true);
     } else if row_hovered || resp.has_focus() {
-        paint_star(ui.painter(), rect.center(), if resp.hovered() { Color32::WHITE } else { TEXT_DIM }, false);
+        paint_star(ui.painter(), rect.center(), if resp.hovered() { strong() } else { text_dim() }, false);
     }
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -1840,10 +1865,10 @@ fn device_menu_items(ui: &mut egui::Ui, d: &DeviceRow, actions: &mut Vec<Cmd>) {
 
 /// A section title that folds its list. A chevron appears next to it on hover, and stays while folded.
 fn section_header(ui: &mut egui::Ui, title: &str, openness: f32, collapsed: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(title.into(), egui::FontId::proportional(12.0), TEXT_DIM);
+    let galley = ui.painter().layout_no_wrap(title.into(), egui::FontId::proportional(12.0), text_dim());
     let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(18.0, 4.0), Sense::click());
     let lit = resp.hovered() || resp.has_focus();
-    let color = if lit { TEXT } else { TEXT_DIM };
+    let color = if lit { text() } else { text_dim() };
     let text_at = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.0);
     ui.painter().galley_with_override_text_color(text_at, galley.clone(), color);
     if lit || collapsed {
@@ -1860,12 +1885,12 @@ fn section_header(ui: &mut egui::Ui, title: &str, openness: f32, collapsed: bool
 /// Red "Disable" text centred over a device's icons, on a soft red pill while hovered.
 fn disable_link(ui: &mut egui::Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(DEVICE_ICONS, 16.0), Sense::click());
-    let galley = ui.painter().layout_no_wrap("Disable".into(), egui::FontId::proportional(11.5), DANGER);
+    let galley = ui.painter().layout_no_wrap("Disable".into(), egui::FontId::proportional(11.5), danger());
     if resp.hovered() || resp.has_focus() {
         let pill = Rect::from_center_size(rect.center(), galley.size() + Vec2::new(16.0, 3.0));
-        ui.painter().rect_filled(pill, CornerRadius::same(8), DANGER.gamma_multiply(0.22));
+        ui.painter().rect_filled(pill, CornerRadius::same(8), danger().gamma_multiply(0.22));
     }
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, DANGER);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, danger());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Disable"));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1877,7 +1902,7 @@ fn close_button(ui: &mut egui::Ui) -> egui::Response {
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(rect, v.corner_radius, v.weak_bg_fill);
     }
-    let color = if resp.hovered() { Color32::WHITE } else { TEXT_DIM };
+    let color = if resp.hovered() { strong() } else { text_dim() };
     let at = rect.center() - Vec2::new(0.0, 2.0);
     ui.painter().text(at, egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(23.0), color);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
@@ -1886,25 +1911,25 @@ fn close_button(ui: &mut egui::Ui) -> egui::Response {
 
 /// Borderless header button (settings, done, close) that gets a soft background on hover.
 fn header_button(text: &str, size: f32) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).size(size).color(TEXT_DIM)).frame_when_inactive(false).min_size(Vec2::splat(28.0))
+    egui::Button::new(RichText::new(text).size(size).color(text_dim())).frame_when_inactive(false).min_size(Vec2::splat(28.0))
 }
 
 fn style(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::dark());
+    ctx.set_visuals(if theme::light() { egui::Visuals::light() } else { egui::Visuals::dark() });
     ctx.all_styles_mut(|s| {
-        s.visuals.panel_fill = BG;
-        s.visuals.selection.bg_fill = ACCENT;
+        s.visuals.panel_fill = bg();
+        s.visuals.selection.bg_fill = accent();
         // Every clickable thing brightens a little and shows the hand cursor on hover.
         s.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         let w = &mut s.visuals.widgets;
-        w.inactive.bg_fill = Color32::from_gray(52);
-        w.inactive.weak_bg_fill = Color32::from_gray(44);
-        w.hovered.bg_fill = Color32::from_gray(66);
-        w.hovered.weak_bg_fill = Color32::from_gray(62);
-        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_gray(84));
-        w.hovered.fg_stroke.color = Color32::WHITE;
-        w.active.weak_bg_fill = Color32::from_gray(72);
-        w.active.bg_fill = Color32::from_gray(72);
+        w.inactive.bg_fill = shade(52);
+        w.inactive.weak_bg_fill = shade(44);
+        w.hovered.bg_fill = shade(66);
+        w.hovered.weak_bg_fill = shade(62);
+        w.hovered.bg_stroke = Stroke::new(1.0, shade(84));
+        w.hovered.fg_stroke.color = strong();
+        w.active.weak_bg_fill = shade(72);
+        w.active.bg_fill = shade(72);
         s.spacing.item_spacing = Vec2::new(8.0, 4.0);
         s.spacing.button_padding = Vec2::new(10.0, 4.0);
     });

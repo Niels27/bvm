@@ -22,6 +22,7 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 - Switches the output or microphone in one click, from the panel, the tray or a key.
 - Binds keys to mute the app in front, mute chosen apps, mute the microphone and more.
 - Lets you hide apps and drag the rest into your own order.
+- Comes in dark, light, or in your Windows mode and accent color.
 
 ## Features
 
@@ -83,7 +84,7 @@ Settings and volumes are stored in `%APPDATA%\BVM\config.json`, keyed by executa
 
 ## Security and privacy
 
-- Network: no telemetry. Once a day, and when you click Check for updates, BVM asks `api.github.com` for the latest release of this repository. When you install an update it downloads `BVM.exe` and `SHA256SUMS.txt` from this repository's release. Turn off Check for updates daily in Settings to stop the daily request.
+- Network: no telemetry. Once a day, and when you click Check for updates, BVM asks `api.github.com` for the latest release of this repository. When you install an update it downloads `BVM.exe` and `SHA256SUMS.txt` from this repository's release. Turn off Daily next to Check for updates in Settings to stop the daily request.
 - Permissions: runs without admin rights. You only need them for games that block the shortcut, and Windows asks you each time BVM is started that way.
 - Files: settings, the update check's state and `bvm.log` in `%APPDATA%\BVM`. Start with Windows adds a per-user startup entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 - Microphone: opened only while you run a mic test. Nothing is recorded or sent.

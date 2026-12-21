@@ -54,6 +54,27 @@ pub struct Shortcut {
     pub action: Action,
 }
 
+/// The panel's colors. Windows follows the system's light or dark mode and accent color.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    Windows,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::Windows];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::Dark => "Dark",
+            Theme::Light => "Light",
+            Theme::Windows => "Windows",
+        }
+    }
+}
+
 /// Where the mouse goes when the panel opens (if move_cursor is on).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum SnapTarget {
@@ -123,6 +144,7 @@ pub struct Config {
     pub collapsed_inputs: bool,
     /// Ask GitHub once a day whether there is a newer release.
     pub check_updates: bool,
+    pub theme: Theme,
     /// The panel stays above other windows, and closes when you click elsewhere.
     pub always_on_top: bool,
     /// Index into `profiles` of the active profile.
@@ -159,6 +181,7 @@ impl Default for Config {
             shortcuts: Vec::new(),
             always_on_top: true,
             check_updates: true,
+            theme: Theme::Dark,
             collapsed_outputs: false,
             collapsed_inputs: false,
             profile: 0,

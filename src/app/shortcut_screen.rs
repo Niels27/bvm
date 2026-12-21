@@ -3,7 +3,7 @@
 use super::{App, Overlay, heading, pretty, text_link};
 use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Shortcut};
 use crate::{shortcuts, win};
-use eframe::egui::{self, Color32, RichText, Vec2};
+use eframe::egui::{self, RichText, Vec2};
 use global_hotkey::hotkey::HotKey;
 
 /// Widths of a row's label and its key button.
@@ -184,11 +184,11 @@ impl App {
         // A set shortcut is filled in the icon's blue, so it reads as active.
         let set = !keys.is_empty() && !recording;
         if set {
-            label = label.color(Color32::WHITE);
+            label = label.color(egui::Color32::WHITE);
         }
         let mut button = egui::Button::new(label).min_size(size).truncate();
         if set {
-            button = button.fill(super::ACCENT.gamma_multiply(0.45));
+            button = button.fill(super::accent().gamma_multiply(if super::theme::light() { 1.0 } else { 0.45 }));
         }
         if ui.add_sized(size, button).on_hover_text("Click, then press a key or key combination").clicked() && !recording {
             self.start_capture(target);
@@ -283,7 +283,7 @@ impl App {
     pub(super) fn shortcuts_screen(&mut self, ui: &mut egui::Ui) {
         let gap = 12.0;
         ui.label(
-            RichText::new("A key used here no longer reaches games or other apps.").size(12.0).color(super::TEXT_DIM),
+            RichText::new("A key used here no longer reaches games or other apps.").size(12.0).color(super::text_dim()),
         );
         ui.add_space(gap);
 
