@@ -6,6 +6,10 @@ use crate::{shortcuts, win};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use global_hotkey::hotkey::HotKey;
 
+/// Widths of a row's label and its key button.
+const LABEL_W: f32 = 158.0;
+const KEY_W: f32 = 182.0;
+
 /// Which shortcut the next key press is recorded for.
 #[derive(Clone, PartialEq)]
 pub enum Capture {
@@ -198,8 +202,13 @@ impl App {
             cfg.shortcuts.iter().find(|s| s.action == action).map(|s| s.keys.clone()).unwrap_or_default()
         };
         ui.horizontal(|ui| {
-            ui.add_sized([170.0, 22.0], egui::Label::new(RichText::new(label).size(13.0)).truncate().halign(egui::Align::Min));
-            self.key_button(ui, Capture::Action(action.clone()), &keys, Vec2::new(160.0, 22.0));
+            // add_sized would centre the text; this cell keeps the labels on the left.
+            let cell = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(Vec2::new(LABEL_W, 22.0), cell, |ui| {
+                ui.set_min_width(LABEL_W);
+                ui.add(egui::Label::new(RichText::new(label).size(13.0)).truncate());
+            });
+            self.key_button(ui, Capture::Action(action.clone()), &keys, Vec2::new(KEY_W, 22.0));
             if !keys.is_empty() && ui.small_button("×").on_hover_text("Remove this shortcut").clicked() {
                 self.cancel_capture();
                 let mut cfg = self.overlay.shared.config.lock().unwrap();
@@ -232,7 +241,7 @@ impl App {
             let title = if names.is_empty() { "Choose apps…".to_string() } else { names.join(", ") };
             ui.horizontal(|ui| {
                 let pick = ui
-                    .add_sized([170.0, 22.0], egui::Button::new(RichText::new(&title).size(12.0)).truncate())
+                    .add_sized([LABEL_W, 22.0], egui::Button::new(RichText::new(&title).size(12.0)).truncate())
                     .on_hover_text(&title);
                 egui::Popup::menu(&pick).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     for (key, name) in &choices {
@@ -244,7 +253,7 @@ impl App {
                         }
                     }
                 });
-                self.key_button(ui, Capture::Apps(i), &s.keys, Vec2::new(160.0, 22.0));
+                self.key_button(ui, Capture::Apps(i), &s.keys, Vec2::new(KEY_W, 22.0));
                 if ui.small_button("×").on_hover_text("Remove this shortcut").clicked() {
                     remove = Some(i);
                 }
