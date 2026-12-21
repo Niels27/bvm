@@ -226,3 +226,51 @@ pub fn center_cursor_on(hwnd: HWND) {
         }
     }
 }
+
+// ---- Running programs (for profile rules) ----
+
+/// Lowercase exe names of every running process.
+pub fn running_exes() -> std::collections::HashSet<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut out = std::collections::HashSet::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            out.insert(String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase());
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// Lowercase exe names of programs that have a visible window, sorted: the apps a user would recognise.
+pub fn windowed_apps() -> Vec<String> {
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let pids = &mut *(lparam.0 as *mut Vec<u32>);
+            if IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                pids.push(pid);
+            }
+        }
+        true.into()
+    }
+    let mut pids: Vec<u32> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&raw mut pids as isize));
+    }
+    let mut names: Vec<String> = pids
+        .into_iter()
+        .filter(|&p| p != std::process::id())
+        .filter_map(process_path)
+        .filter_map(|p| p.rsplit('\\').next().map(str::to_lowercase))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}

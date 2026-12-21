@@ -1,8 +1,11 @@
-//! Settings and saved per-app volumes, stored as JSON in %APPDATA%\Earshot.
+//! Settings, profiles and saved per-app volumes, stored as JSON in %APPDATA%\Earshot.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+pub const PROFILES: usize = 5;
+pub const PROFILE_NAMES: [&str; PROFILES] = ["A", "B", "C", "D", "E"];
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum Position {
@@ -17,6 +20,16 @@ pub struct AppVolume {
     pub muted: bool,
 }
 
+/// Keyed by lowercase executable name ("chrome.exe"), or "#system" for system sounds.
+pub type Volumes = BTreeMap<String, AppVolume>;
+
+/// While `exe` is running, profile `profile` is active.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Rule {
+    pub exe: String,
+    pub profile: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -25,8 +38,16 @@ pub struct Config {
     pub position: Position,
     /// Put the mouse on the panel when it opens (handy in games that hide the cursor).
     pub move_cursor: bool,
-    /// Keyed by lowercase executable name ("chrome.exe"), or "#system" for system sounds.
-    pub apps: BTreeMap<String, AppVolume>,
+    pub hide_profiles: bool,
+    /// Index into `profiles` of the active profile.
+    pub profile: usize,
+    pub profiles: Vec<Volumes>,
+    pub rules: Vec<Rule>,
+    /// The profile to go back to once no rule's app is running. Saved so a reboot mid-game still returns.
+    pub rule_return: Option<usize>,
+    /// Pre-profile files kept one flat list; read once into profile A.
+    #[serde(skip_serializing)]
+    apps: Volumes,
 }
 
 impl Default for Config {
@@ -35,7 +56,37 @@ impl Default for Config {
             hotkey: "ctrl+alt+V".into(),
             position: Position::BottomRight,
             move_cursor: true,
-            apps: BTreeMap::new(),
+            hide_profiles: false,
+            profile: 0,
+            profiles: vec![Volumes::new(); PROFILES],
+            rules: Vec::new(),
+            rule_return: None,
+            apps: Volumes::new(),
+        }
+    }
+}
+
+impl Config {
+    /// The active profile's volumes.
+    pub fn volumes(&self) -> &Volumes {
+        &self.profiles[self.profile]
+    }
+
+    pub fn volumes_mut(&mut self) -> &mut Volumes {
+        &mut self.profiles[self.profile]
+    }
+
+    /// Repairs anything a hand-edited or older file could get wrong.
+    fn normalize(&mut self) {
+        self.profiles.resize(PROFILES, Volumes::new());
+        if self.profiles[0].is_empty() {
+            self.profiles[0] = std::mem::take(&mut self.apps);
+        }
+        self.profile = self.profile.min(PROFILES - 1);
+        self.rule_return = self.rule_return.filter(|&p| p < PROFILES);
+        self.rules.retain(|r| r.profile < PROFILES && !r.exe.is_empty());
+        for r in &mut self.rules {
+            r.exe = r.exe.trim().to_lowercase();
         }
     }
 }
@@ -51,24 +102,25 @@ fn path() -> PathBuf {
 
 pub fn load() -> Config {
     let path = path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
+    let mut config = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(c) => c,
+            Err(e) => {
+                // Keep the broken file so saved volumes are not silently lost.
+                let bad = path.with_extension("json.bad");
+                crate::log(&format!("config is invalid ({e}); moved to {}", bad.display()));
+                let _ = std::fs::rename(&path, bad);
+                Config::default()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(e) => {
             crate::log(&format!("reading {}: {e}", path.display()));
-            return Config::default();
-        }
-    };
-    match serde_json::from_str(&text) {
-        Ok(c) => c,
-        Err(e) => {
-            // Keep the broken file so saved volumes are not silently lost.
-            let bad = path.with_extension("json.bad");
-            crate::log(&format!("config is invalid ({e}); moved to {}", bad.display()));
-            let _ = std::fs::rename(&path, bad);
             Config::default()
         }
-    }
+    };
+    config.normalize();
+    config
 }
 
 pub fn save(config: &Config) {
@@ -89,15 +141,34 @@ pub fn save(config: &Config) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn round_trips_and_fills_missing_fields() {
-        let mut c = Config::default();
-        c.apps.insert("spotify.exe".into(), AppVolume { volume: 0.3, muted: true });
-        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert_eq!(back, c);
+    fn parse(json: &str) -> Config {
+        let mut c: Config = serde_json::from_str(json).unwrap();
+        c.normalize();
+        c
+    }
 
-        let partial: Config = serde_json::from_str(r#"{"position":"Center"}"#).unwrap();
-        assert_eq!(partial.position, Position::Center);
-        assert_eq!(partial.hotkey, Config::default().hotkey);
+    #[test]
+    fn round_trips() {
+        let mut c = Config { profile: 2, ..Default::default() };
+        c.volumes_mut().insert("spotify.exe".into(), AppVolume { volume: 0.3, muted: true });
+        c.rules.push(Rule { exe: "game.exe".into(), profile: 1 });
+        assert_eq!(parse(&serde_json::to_string(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn old_flat_file_becomes_profile_a() {
+        let c = parse(r#"{"position":"Center","apps":{"spotify.exe":{"volume":0.4,"muted":false}}}"#);
+        assert_eq!(c.position, Position::Center);
+        assert_eq!(c.profiles.len(), PROFILES);
+        assert_eq!(c.profiles[0]["spotify.exe"].volume, 0.4);
+        assert_eq!(c.hotkey, Config::default().hotkey);
+    }
+
+    #[test]
+    fn bad_values_are_clamped() {
+        let c = parse(r#"{"profile":9,"rule_return":7,"rules":[{"exe":" Game.EXE ","profile":1},{"exe":"x.exe","profile":8}]}"#);
+        assert_eq!(c.profile, PROFILES - 1);
+        assert_eq!(c.rule_return, None);
+        assert_eq!(c.rules, vec![Rule { exe: "game.exe".into(), profile: 1 }]);
     }
 }

@@ -7,7 +7,8 @@ Unlike the Windows mixer and EarTrumpet, Earshot remembers each app's volume its
 ## Using it
 
 - Ctrl + Alt + V opens or closes the panel. You can change the shortcut in Settings; a single key such as F9 works too.
-- Drag a slider, scroll the mouse wheel over it, or click the speaker icon to mute.
+- Drag a slider, scroll the mouse wheel over it, or click the speaker icon to mute. The brighter part of each bar shows how loud the app is playing right now.
+- The A to E buttons at the top are profiles. Each one keeps its own volume for every app. Click a letter and all volumes switch to what that profile last had. There's nothing to save: any change you make goes into the profile you're on.
 - Esc, or clicking anywhere outside the panel, closes it.
 - The tray icon opens the panel on left-click. Right-click it for Settings and Quit.
 
@@ -19,14 +20,18 @@ Unlike the Windows mixer and EarTrumpet, Earshot remembers each app's volume its
 | Start with Windows | Adds Earshot to your user's startup programs (`HKCU\...\Run`). It starts hidden in the tray. |
 | Where the panel opens | Bottom right, above the tray, or the center of the screen. Either way it opens on the monitor your mouse is on. |
 | Move the mouse onto the panel | Moves the cursor onto the panel when it opens. Useful in games that hide or lock the cursor. |
+| Spatial sound | Off, Windows Sonic, or whatever Dolby or DTS formats your output device supports. This is the same setting as in Windows Sound settings. |
+| Hide the profile buttons | Hides A to E in the panel. The active profile and any app rules keep working. |
+| App rules | Pick a program (for example game.exe) and a profile. While that program runs, Earshot switches to that profile. When it closes, the profile you had before comes back. If several rules match, the one highest in the list wins. |
 
 ## How volumes are remembered
 
-Settings and volumes are saved in `%APPDATA%\Earshot\config.json`, keyed by executable name (`spotify.exe`), so every window and process of an app shares one volume.
+Settings and volumes are saved in `%APPDATA%\Earshot\config.json`, per profile and keyed by executable name (`spotify.exe`), so every window and process of an app shares one volume. The selected profile is saved too, so it's still active after a reboot.
 
 - The first time Earshot sees an app, it saves that app's current volume.
 - When an app starts playing audio again (after a restart, a reboot, or reopening the app), Earshot applies the saved volume and keeps applying it for 8 seconds, because many apps and games reset their own volume while they load.
 - Changes you make in Earshot are saved. So are changes made elsewhere, such as in the Windows volume mixer.
+- An app that a profile has never seen starts with the volume it had in the profile you came from.
 
 The master volume is shown for convenience. Windows already remembers that one, so Earshot doesn't save it.
 
@@ -57,7 +62,8 @@ Tests: `cargo test`.
 
 ## Code layout
 
-- `src/audio.rs`: background thread that owns all Windows Core Audio objects, lists sessions, and restores saved volumes (`reconcile` holds the rules).
+- `src/audio.rs`: background thread that owns all Windows Core Audio objects, lists sessions, and restores saved volumes (`reconcile` holds the rules), and switches profiles for app rules.
 - `src/app.rs`: the egui panel, settings, global shortcut, and tray icon.
 - `src/win.rs`: Win32 helpers for placing and focusing the window, app names and icons, and autostart.
-- `src/config.rs`: settings file.
+- `src/config.rs`: settings file and profiles.
+- `src/spatial.rs`: reads and sets the spatial sound format of the default output device.

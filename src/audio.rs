@@ -1,14 +1,15 @@
 //! Background thread that owns all Core Audio objects: lists app audio sessions,
-//! applies the user's changes, and restores saved volumes whenever a session appears.
+//! applies the user's changes, switches profiles, and restores saved volumes whenever a session appears.
 
-use crate::config::{AppVolume, Config};
+use crate::config::{AppVolume, PROFILES};
+use crate::spatial::{self, SpatialState};
 use crate::win::{self, IconRgba};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 use windows::core::{GUID, Interface};
@@ -17,6 +18,7 @@ use windows::core::{GUID, Interface};
 /// Many apps (games especially) reset their own volume while starting up.
 const RESTORE_WINDOW: Duration = Duration::from_secs(8);
 const SYSTEM_KEY: &str = "#system";
+pub const MASTER_KEY: &str = "#master";
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct AppRow {
@@ -31,6 +33,9 @@ pub struct Snapshot {
     /// Default output device: (volume, muted).
     pub master: Option<(f32, bool)>,
     pub apps: Vec<AppRow>,
+    pub profile: usize,
+    /// None when the output device has no spatial sound support.
+    pub spatial: Option<SpatialState>,
 }
 
 pub enum Cmd {
@@ -38,14 +43,21 @@ pub enum Cmd {
     Mute(String, bool),
     MasterVolume(f32),
     MasterMute(bool),
+    Profile(usize),
+    /// Spatial sound format id; spatial::OFF turns it off.
+    Spatial(String),
     /// Wake the thread so the list is fresh when the panel opens.
     Refresh,
 }
 
 pub struct Shared {
-    pub config: Mutex<Config>,
+    pub config: Mutex<crate::config::Config>,
     pub snapshot: Mutex<Snapshot>,
     pub icons: Mutex<HashMap<String, Arc<IconRgba>>>,
+    /// Current peak level (0..1) per app key and MASTER_KEY, updated only while the panel is open.
+    pub levels: Mutex<HashMap<String, f32>>,
+    /// A problem to show the user once (e.g. spatial sound refused).
+    pub notice: Mutex<Option<String>>,
     pub visible: AtomicBool,
     pub ctx: OnceLock<eframe::egui::Context>,
 }
@@ -53,6 +65,7 @@ pub struct Shared {
 struct Live {
     key: String,
     volume: ISimpleAudioVolume,
+    meter: Option<IAudioMeterInformation>,
 }
 
 struct Seen {
@@ -62,6 +75,12 @@ struct Seen {
     muted: bool,
     restoring: bool,
     control: ISimpleAudioVolume,
+    meter: Option<IAudioMeterInformation>,
+}
+
+struct Master {
+    volume: IAudioEndpointVolume,
+    meter: Option<IAudioMeterInformation>,
 }
 
 pub fn spawn(shared: Arc<Shared>, rx: Receiver<Cmd>) {
@@ -83,16 +102,37 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
     let mut live: Vec<Live> = Vec::new();
     let mut first_seen: HashMap<String, Instant> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
-    let mut master: Option<IAudioEndpointVolume> = None;
+    let mut master: Option<Master> = None;
+    let mut spatial_state = spatial::state();
     let mut dirty = false;
     let mut last_save = Instant::now();
+    let mut last_scan = Instant::now() - Duration::from_secs(10);
+    // A saved rule_return means a rule was active at shutdown: treat it as still active so it gets undone.
+    let mut rule_wanted = shared.config.lock().unwrap().rule_return.map(|_| usize::MAX);
 
     loop {
-        let wait = if shared.visible.load(Ordering::Relaxed) { 250 } else { 1000 };
-        let mut next = rx.recv_timeout(Duration::from_millis(wait));
+        let visible = shared.visible.load(Ordering::Relaxed);
+        // ~30 fps for the level meters while the panel is open, otherwise one tick a second.
+        let mut next = rx.recv_timeout(Duration::from_millis(if visible { 33 } else { 1000 }));
+        let mut force_scan = false;
         loop {
             match next {
-                Ok(cmd) => dirty |= apply(shared, &live, master.as_ref(), cmd),
+                Ok(Cmd::Refresh) => {
+                    spatial_state = spatial::state();
+                    force_scan = true;
+                }
+                Ok(Cmd::Spatial(format)) => {
+                    if let Err(e) = spatial::set(&format) {
+                        crate::log(&format!("spatial sound {format}: {e}"));
+                        *shared.notice.lock().unwrap() = Some(format!("Couldn't change spatial sound. {e}"));
+                    }
+                    spatial_state = spatial::state();
+                    force_scan = true;
+                }
+                Ok(cmd) => {
+                    dirty |= apply(shared, &live, master.as_ref(), cmd);
+                    force_scan = true;
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -102,22 +142,36 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
             });
         }
 
-        master = default_endpoint_volume(&enumerator);
-        let seen = scan(&enumerator, &mut first_seen, &mut names, shared);
-        dirty |= reconcile_all(shared, &seen);
-        live = seen.into_iter().map(|s| Live { key: s.key, volume: s.control }).collect();
+        let scan_every = Duration::from_millis(if visible { 250 } else { 1000 });
+        if force_scan || last_scan.elapsed() >= scan_every {
+            last_scan = Instant::now();
+            master = default_endpoint(&enumerator);
+            let seen = scan(&enumerator, &mut first_seen, &mut names, shared);
+            dirty |= reconcile_all(shared, &seen);
+            live = seen
+                .into_iter()
+                .map(|s| Live { key: s.key, volume: s.control, meter: s.meter })
+                .collect();
+            dirty |= check_rules(shared, &live, &mut rule_wanted);
 
-        let snap = snapshot(shared, &names, &live, master.as_ref());
-        let changed = {
-            let mut cur = shared.snapshot.lock().unwrap();
-            let changed = *cur != snap;
-            *cur = snap;
-            changed
-        };
-        if changed && shared.visible.load(Ordering::Relaxed)
-            && let Some(ctx) = shared.ctx.get() {
+            let snap = snapshot(shared, &names, &live, master.as_ref(), &spatial_state);
+            let changed = {
+                let mut cur = shared.snapshot.lock().unwrap();
+                let changed = *cur != snap;
+                *cur = snap;
+                changed
+            };
+            if changed && visible && let Some(ctx) = shared.ctx.get() {
                 ctx.request_repaint();
             }
+        }
+
+        if visible {
+            update_levels(shared, &live, master.as_ref());
+            if let Some(ctx) = shared.ctx.get() {
+                ctx.request_repaint();
+            }
+        }
 
         // Debounced so dragging a slider does not rewrite the file 60 times a second.
         if dirty && last_save.elapsed() >= Duration::from_secs(1) {
@@ -129,7 +183,7 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
 }
 
 /// Applies a user command. Returns true when the saved config changed.
-fn apply(shared: &Shared, live: &[Live], master: Option<&IAudioEndpointVolume>, cmd: Cmd) -> bool {
+fn apply(shared: &Shared, live: &[Live], master: Option<&Master>, cmd: Cmd) -> bool {
     let ctx = std::ptr::null::<GUID>();
     match cmd {
         Cmd::Volume(key, v) => {
@@ -147,31 +201,108 @@ fn apply(shared: &Shared, live: &[Live], master: Option<&IAudioEndpointVolume>, 
         }
         Cmd::MasterVolume(v) => {
             if let Some(m) = master {
-                log_err("SetMasterVolumeLevelScalar", unsafe { m.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), ctx) });
+                log_err("SetMasterVolumeLevelScalar", unsafe { m.volume.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), ctx) });
             }
             false
         }
         Cmd::MasterMute(mute) => {
             if let Some(m) = master {
-                log_err("endpoint SetMute", unsafe { m.SetMute(mute, ctx) });
+                log_err("endpoint SetMute", unsafe { m.volume.SetMute(mute, ctx) });
             }
             false
         }
-        Cmd::Refresh => false,
+        Cmd::Profile(p) => switch_profile(shared, live, p),
+        Cmd::Spatial(_) | Cmd::Refresh => false,
     }
 }
 
 fn update_saved(shared: &Shared, key: &str, f: impl FnOnce(&mut AppVolume)) -> bool {
     let mut cfg = shared.config.lock().unwrap();
-    let entry = cfg.apps.entry(key.to_string()).or_insert(AppVolume { volume: 1.0, muted: false });
+    let entry = cfg.volumes_mut().entry(key.to_string()).or_insert(AppVolume { volume: 1.0, muted: false });
     f(entry);
     true
 }
 
-fn default_endpoint_volume(e: &IMMDeviceEnumerator) -> Option<IAudioEndpointVolume> {
+/// Makes `profile` active and pushes its volumes onto every running app. Returns true if anything changed.
+fn switch_profile(shared: &Shared, live: &[Live], profile: usize) -> bool {
+    let target = {
+        let mut cfg = shared.config.lock().unwrap();
+        if profile >= PROFILES || profile == cfg.profile {
+            return false;
+        }
+        let previous = cfg.volumes().clone();
+        cfg.profile = profile;
+        // Apps this profile has never seen keep the volume they have now.
+        for (key, v) in previous {
+            cfg.volumes_mut().entry(key).or_insert(v);
+        }
+        cfg.volumes().clone()
+    };
+    let ctx = std::ptr::null::<GUID>();
+    for s in live {
+        if let Some(t) = target.get(&s.key) {
+            log_err("profile volume", unsafe { s.volume.SetMasterVolume(t.volume, ctx) });
+            log_err("profile mute", unsafe { s.volume.SetMute(t.muted, ctx) });
+        }
+    }
+    true
+}
+
+/// Switches to a rule's profile while its app runs, and back when it stops. Returns true if the config changed.
+/// `wanted` is the profile the rules asked for last time, so a manual switch mid-game isn't undone every second.
+fn check_rules(shared: &Shared, live: &[Live], wanted: &mut Option<usize>) -> bool {
+    let rules = shared.config.lock().unwrap().rules.clone();
+    if rules.is_empty() && wanted.is_none() {
+        return false;
+    }
+    let running = if rules.is_empty() { Default::default() } else { win::running_exes() };
+    let now = pick_rule(&rules, &running);
+    if now == *wanted {
+        return false;
+    }
+    *wanted = now;
+    let to = {
+        let mut cfg = shared.config.lock().unwrap();
+        match now {
+            Some(p) => {
+                if cfg.rule_return.is_none() {
+                    cfg.rule_return = Some(cfg.profile);
+                }
+                Some(p)
+            }
+            None => cfg.rule_return.take(),
+        }
+    };
+    if let Some(p) = to {
+        switch_profile(shared, live, p);
+    }
+    true
+}
+
+/// The first rule (in list order) whose app is running decides.
+fn pick_rule(rules: &[crate::config::Rule], running: &std::collections::HashSet<String>) -> Option<usize> {
+    rules.iter().find(|r| running.contains(&r.exe)).map(|r| r.profile)
+}
+
+fn update_levels(shared: &Shared, live: &[Live], master: Option<&Master>) {
+    let peak = |m: &IAudioMeterInformation| unsafe { m.GetPeakValue() }.unwrap_or(0.0);
+    let mut levels: HashMap<String, f32> = HashMap::new();
+    for l in live {
+        if let Some(m) = &l.meter {
+            let e = levels.entry(l.key.clone()).or_insert(0.0);
+            *e = e.max(peak(m));
+        }
+    }
+    if let Some(m) = master.and_then(|m| m.meter.as_ref()) {
+        levels.insert(MASTER_KEY.into(), peak(m));
+    }
+    *shared.levels.lock().unwrap() = levels;
+}
+
+fn default_endpoint(e: &IMMDeviceEnumerator) -> Option<Master> {
     unsafe {
         let dev = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        dev.Activate(CLSCTX_ALL, None).ok()
+        Some(Master { volume: dev.Activate(CLSCTX_ALL, None).ok()?, meter: dev.Activate(CLSCTX_ALL, None).ok() })
     }
 }
 
@@ -244,7 +375,8 @@ fn read_session(
         }
 
         let since = *first_seen.entry(id.clone()).or_insert(now);
-        Some(Seen { id, key, vol, muted, restoring: now - since < RESTORE_WINDOW, control })
+        let meter = s.cast().ok();
+        Some(Seen { id, key, vol, muted, restoring: now - since < RESTORE_WINDOW, control, meter })
     }
 }
 
@@ -259,10 +391,10 @@ fn reconcile_all(shared: &Shared, seen: &[Seen]) -> bool {
         let group: Vec<&Seen> = seen.iter().filter(|s| s.key == key).collect();
         let states: Vec<SessionState> =
             group.iter().map(|s| SessionState { vol: s.vol, muted: s.muted, restoring: s.restoring }).collect();
-        let saved = cfg.apps.get(key).copied();
+        let saved = cfg.volumes().get(key).copied();
         let target = reconcile(saved, &states);
         if saved != Some(target) {
-            cfg.apps.insert(key.to_string(), target);
+            cfg.volumes_mut().insert(key.to_string(), target);
             dirty = true;
         }
         for s in group {
@@ -307,7 +439,8 @@ fn snapshot(
     shared: &Shared,
     names: &HashMap<String, String>,
     live: &[Live],
-    master: Option<&IAudioEndpointVolume>,
+    master: Option<&Master>,
+    spatial: &Option<SpatialState>,
 ) -> Snapshot {
     let cfg = shared.config.lock().unwrap();
     let mut apps: Vec<AppRow> = Vec::new();
@@ -315,16 +448,16 @@ fn snapshot(
         if apps.iter().any(|a| a.key == l.key) {
             continue;
         }
-        let saved = cfg.apps.get(&l.key).copied().unwrap_or(AppVolume { volume: 1.0, muted: false });
+        let saved = cfg.volumes().get(&l.key).copied().unwrap_or(AppVolume { volume: 1.0, muted: false });
         let name = names.get(&l.key).cloned().unwrap_or_else(|| stem(&l.key));
         apps.push(AppRow { key: l.key.clone(), name, volume: saved.volume, muted: saved.muted });
     }
     // System sounds last, apps alphabetically: a stable order so rows don't jump around.
     apps.sort_by_cached_key(|a| (a.key == SYSTEM_KEY, a.name.to_lowercase()));
     let master = master.and_then(|m| unsafe {
-        Some((m.GetMasterVolumeLevelScalar().ok()?, m.GetMute().ok()?.as_bool()))
+        Some((m.volume.GetMasterVolumeLevelScalar().ok()?, m.volume.GetMute().ok()?.as_bool()))
     });
-    Snapshot { master, apps }
+    Snapshot { master, apps, profile: cfg.profile, spatial: spatial.clone() }
 }
 
 fn stem(file: &str) -> String {
@@ -380,6 +513,16 @@ mod tests {
     #[test]
     fn new_second_session_does_not_override_settled_one() {
         assert_eq!(reconcile(Some(SAVED), &[s(0.3, false, false), s(1.0, false, true)]), SAVED);
+    }
+
+    #[test]
+    fn first_running_rule_wins() {
+        use crate::config::Rule;
+        let rules = vec![Rule { exe: "game.exe".into(), profile: 1 }, Rule { exe: "obs64.exe".into(), profile: 3 }];
+        let running = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        assert_eq!(pick_rule(&rules, &running(&["explorer.exe"])), None);
+        assert_eq!(pick_rule(&rules, &running(&["obs64.exe"])), Some(3));
+        assert_eq!(pick_rule(&rules, &running(&["obs64.exe", "game.exe"])), Some(1));
     }
 
     #[test]

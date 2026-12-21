@@ -4,6 +4,7 @@
 mod app;
 mod audio;
 mod config;
+mod spatial;
 mod win;
 
 use std::io::Write;
@@ -35,6 +36,8 @@ fn main() {
         config: Mutex::new(config::load()),
         snapshot: Mutex::default(),
         icons: Mutex::default(),
+        levels: Mutex::default(),
+        notice: Mutex::default(),
         visible: AtomicBool::new(false),
         ctx: OnceLock::new(),
     });
@@ -65,3 +68,4 @@ fn main() {
     }
     config::save(&shared.config.lock().unwrap());
 }
+

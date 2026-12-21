@@ -1,16 +1,16 @@
-//! The overlay panel: mixer list, settings, global shortcut and tray icon.
+//! The overlay panel: profile bar, mixer, settings, global shortcut and tray icon.
 
-use crate::audio::{Cmd, Shared};
-use crate::config::{self, Position};
+use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot};
+use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule};
 use crate::win;
-use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -18,8 +18,14 @@ use windows::Win32::Foundation::HWND;
 
 pub const WIDTH: f32 = 380.0;
 const BG: Color32 = Color32::from_rgb(28, 28, 32);
+const TRACK: Color32 = Color32::from_rgb(46, 46, 53);
 const ACCENT: Color32 = Color32::from_rgb(63, 169, 245);
-const MAX_LIST_HEIGHT: f32 = 420.0;
+const TEXT: Color32 = Color32::from_rgb(222, 222, 228);
+const TEXT_DIM: Color32 = Color32::from_rgb(141, 141, 150);
+const DANGER: Color32 = Color32::from_rgb(255, 122, 110);
+const MAX_BODY_HEIGHT: f32 = 560.0;
+/// Seconds for a bar to glide to a new value (profile switch, outside change).
+const GLIDE: f32 = 0.18;
 
 thread_local! {
     // Kept here so "Quit" can drop it (removing the icon) before exiting.
@@ -80,12 +86,18 @@ pub struct App {
     textures: HashMap<String, TextureHandle>,
     /// Slider values the user just set, shown until the audio thread catches up (avoids jitter while dragging).
     overrides: HashMap<String, (f32, Instant)>,
+    /// Smoothed meter levels: jump up instantly, fall back slowly, like a real meter.
+    levels: HashMap<String, f32>,
     settings_open: bool,
-    list_shortfall: f32,
     capturing: bool,
     had_focus: bool,
     autostart: bool,
     error: Option<String>,
+    new_rule_exe: String,
+    new_rule_profile: usize,
+    /// Programs with a window, listed when the user adds a rule; loaded when the menu first opens.
+    windowed_apps: Option<Vec<String>>,
+    body_shortfall: f32,
     /// Frames rendered; the first is shown by eframe itself, so start-up placement happens on the second.
     frames: u32,
     start_visible: bool,
@@ -133,12 +145,16 @@ impl App {
             hotkey_id,
             textures: HashMap::new(),
             overrides: HashMap::new(),
-            settings_open: false,
-            list_shortfall: 0.0,
+            levels: HashMap::new(),
+            settings_open: debug_pin().as_deref() == Some("settings"),
             capturing: false,
             had_focus: false,
             autostart: win::autostart_enabled(),
             error: None,
+            new_rule_exe: String::new(),
+            new_rule_profile: 1,
+            windowed_apps: None,
+            body_shortfall: 0.0,
             frames: 0,
             start_visible,
         };
@@ -149,6 +165,10 @@ impl App {
         }
         build_tray(overlay)?;
         Ok(app)
+    }
+
+    fn send(&self, cmd: Cmd) {
+        let _ = self.overlay.tx.send(cmd);
     }
 
     /// Registers `spec` as the global shortcut, keeping the old one if that fails.
@@ -185,50 +205,6 @@ impl App {
         Some(t)
     }
 
-    fn mixer(&mut self, ui: &mut egui::Ui) {
-        let snap = self.overlay.shared.snapshot.lock().unwrap().clone();
-        let tx = self.overlay.tx.clone();
-
-        if let Some((v, m)) = snap.master {
-            let v = self.shown_value("#master", v);
-            let (nv, nm) = volume_row(ui, None, "Master volume", v, m);
-            if let Some(nv) = nv {
-                self.overrides.insert("#master".into(), (nv, Instant::now()));
-                let _ = tx.send(Cmd::MasterVolume(nv));
-            }
-            if let Some(nm) = nm {
-                let _ = tx.send(Cmd::MasterMute(nm));
-            }
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
-        }
-
-        if snap.apps.is_empty() {
-            ui.add_space(8.0);
-            ui.label(RichText::new("No apps are using audio right now.").weak());
-            ui.add_space(8.0);
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        let out = egui::ScrollArea::vertical().max_height(MAX_LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-            for app in &snap.apps {
-                let icon = self.texture(&ctx, &app.key);
-                let v = self.shown_value(&app.key, app.volume);
-                let (nv, nm) = volume_row(ui, icon.as_ref(), &app.name, v, app.muted);
-                if let Some(nv) = nv {
-                    self.overrides.insert(app.key.clone(), (nv, Instant::now()));
-                    let _ = tx.send(Cmd::Volume(app.key.clone(), nv));
-                }
-                if let Some(nm) = nm {
-                    let _ = tx.send(Cmd::Mute(app.key.clone(), nm));
-                }
-            }
-        });
-        // The list is squeezed to the current window height; remember how much more it wants.
-        self.list_shortfall = out.content_size.y.min(MAX_LIST_HEIGHT) - out.inner_rect.height();
-    }
-
     fn shown_value(&self, key: &str, actual: f32) -> f32 {
         match self.overrides.get(key) {
             Some((v, t)) if t.elapsed() < Duration::from_millis(600) => *v,
@@ -236,9 +212,80 @@ impl App {
         }
     }
 
-    fn settings(&mut self, ui: &mut egui::Ui) {
-        let spacing = 10.0;
-        ui.label("Shortcut to open");
+    fn update_levels(&mut self, ctx: &egui::Context) {
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        let raw = self.overlay.shared.levels.lock().unwrap().clone();
+        for (key, v) in self.levels.iter_mut() {
+            *v = raw.get(key).copied().unwrap_or(0.0).max(*v - dt * 1.6);
+        }
+        for (key, v) in raw {
+            self.levels.entry(key).or_insert(v);
+        }
+    }
+
+    fn mixer(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        if let Some((v, m)) = snap.master {
+            let row = AppRow { key: MASTER_KEY.into(), name: "Master volume".into(), volume: v, muted: m };
+            self.row(ui, &row, None);
+            ui.add_space(2.0);
+            ui.separator();
+            ui.add_space(6.0);
+        }
+        if snap.apps.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("No apps are using audio right now.").color(TEXT_DIM));
+            ui.add_space(6.0);
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        for app in &snap.apps {
+            let icon = self.texture(&ctx, &app.key);
+            self.row(ui, app, icon.as_ref());
+        }
+    }
+
+    /// One app: icon, name and value, slim slider with live level, mute button.
+    fn row(&mut self, ui: &mut egui::Ui, app: &AppRow, icon: Option<&TextureHandle>) {
+        let value = self.shown_value(&app.key, app.volume);
+        let level = self.levels.get(&app.key).copied().unwrap_or(0.0);
+        let is_master = app.key == MASTER_KEY;
+        let mut changed = None;
+        let mut toggled = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            app_icon(ui, icon, &app.name, is_master);
+            let mute_w = 26.0;
+            let body_w = ui.available_width() - mute_w - ui.spacing().item_spacing.x;
+            ui.allocate_ui_with_layout(Vec2::new(body_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.horizontal(|ui| {
+                    ui.set_width(body_w);
+                    let pct = format!("{}", (value * 100.0).round() as i32);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(pct).size(12.0).color(TEXT_DIM).monospace());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(TEXT)).truncate());
+                        });
+                    });
+                });
+                changed = level_slider(ui, &app.name, value, level, app.muted);
+            });
+            toggled = mute_button(ui, app.muted, &app.name);
+        });
+        ui.add_space(8.0);
+
+        if let Some(v) = changed {
+            self.overrides.insert(app.key.clone(), (v, Instant::now()));
+            self.send(if is_master { Cmd::MasterVolume(v) } else { Cmd::Volume(app.key.clone(), v) });
+        }
+        if toggled {
+            self.send(if is_master { Cmd::MasterMute(!app.muted) } else { Cmd::Mute(app.key.clone(), !app.muted) });
+        }
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let gap = 14.0;
+        heading(ui, "Shortcut to open");
         let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
         let text = if self.capturing { "Press the keys… (Esc to cancel)".to_string() } else { pretty(&current) };
         let button = egui::Button::new(RichText::new(text).monospace()).min_size(Vec2::new(ui.available_width(), 30.0));
@@ -253,41 +300,132 @@ impl App {
         if self.capturing {
             self.capture_keys(ui.ctx());
         }
-        ui.add_space(spacing);
+        ui.add_space(gap);
 
-        if ui.checkbox(&mut self.autostart, "Start with Windows").changed()
-            && let Err(e) = win::set_autostart(self.autostart) {
-                self.error = Some(format!("Couldn't change start-up setting: {e}"));
-                self.autostart = win::autostart_enabled();
+        heading(ui, "Spatial sound");
+        match &snap.spatial {
+            Some(sp) => {
+                let current = sp
+                    .formats
+                    .iter()
+                    .find(|(_, f)| f.eq_ignore_ascii_case(&sp.current))
+                    .map(|(l, _)| l.clone())
+                    .unwrap_or_else(|| "Other".into());
+                egui::ComboBox::from_id_salt("spatial").width(ui.available_width() - 8.0).selected_text(current).show_ui(
+                    ui,
+                    |ui| {
+                        for (label, id) in &sp.formats {
+                            if ui.selectable_label(id.eq_ignore_ascii_case(&sp.current), label).clicked() {
+                                self.send(Cmd::Spatial(id.clone()));
+                            }
+                        }
+                    },
+                );
             }
-        ui.add_space(spacing);
+            None => {
+                ui.label(RichText::new("Not available on this output device.").color(TEXT_DIM));
+            }
+        }
+        ui.add_space(gap);
 
+        heading(ui, "Profiles");
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            if ui.checkbox(&mut cfg.hide_profiles, "Hide the profile buttons").changed() {
+                config::save(&cfg);
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Switch profile while an app is running. When it closes, the profile you had before comes back.")
+                .size(12.0)
+                .color(TEXT_DIM),
+        );
+        ui.add_space(4.0);
+        self.rules(ui);
+        ui.add_space(gap);
+
+        heading(ui, "General");
+        if ui.checkbox(&mut self.autostart, "Start with Windows").changed()
+            && let Err(e) = win::set_autostart(self.autostart)
+        {
+            self.error = Some(format!("Couldn't change start-up setting: {e}"));
+            self.autostart = win::autostart_enabled();
+        }
         let mut cfg = self.overlay.shared.config.lock().unwrap();
         let before = cfg.clone();
-        ui.label("Where the panel opens");
+        ui.checkbox(&mut cfg.move_cursor, "Move the mouse onto the panel when it opens")
+            .on_hover_text("Useful in games that hide or lock the cursor");
         ui.horizontal(|ui| {
+            ui.label("Open at");
             ui.radio_value(&mut cfg.position, Position::BottomRight, "Bottom right");
             ui.radio_value(&mut cfg.position, Position::Center, "Center");
         });
-        ui.add_space(spacing);
-        ui.checkbox(&mut cfg.move_cursor, "Move the mouse onto the panel when it opens")
-            .on_hover_text("Useful in games that hide or lock the cursor");
         if *cfg != before {
             config::save(&cfg);
         }
-        let remembered = cfg.apps.len();
         drop(cfg);
 
-        ui.add_space(spacing);
-        ui.label(
-            RichText::new(format!("Volumes are remembered for {remembered} apps and restored after a restart."))
-                .weak()
-                .small(),
-        );
-        ui.add_space(spacing);
+        ui.add_space(gap);
         if ui.button("Quit Earshot").clicked() {
             quit(&self.overlay.shared);
         }
+    }
+
+    fn rules(&mut self, ui: &mut egui::Ui) {
+        let mut cfg = self.overlay.shared.config.lock().unwrap();
+        let mut remove = None;
+        let mut changed = false;
+        for (i, rule) in cfg.rules.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_sized([150.0, 22.0], egui::Label::new(RichText::new(&rule.exe).color(TEXT)).truncate());
+                changed |= profile_combo(ui, ("rule", i), &mut rule.profile);
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            cfg.rules.remove(i);
+            changed = true;
+        }
+        if changed {
+            config::save(&cfg);
+        }
+        drop(cfg);
+
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.new_rule_exe).hint_text("game.exe").desired_width(110.0));
+            let apps = &mut self.windowed_apps;
+            let picked = &mut self.new_rule_exe;
+            ui.menu_button("Pick", |ui| {
+                let list = apps.get_or_insert_with(win::windowed_apps);
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for app in list.iter() {
+                        if ui.button(app).clicked() {
+                            *picked = app.clone();
+                            ui.close();
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Pick a running app");
+            profile_combo(ui, "new_rule", &mut self.new_rule_profile);
+            if ui.button("Add").clicked() {
+                match valid_exe(&self.new_rule_exe) {
+                    Some(exe) => {
+                        let mut cfg = self.overlay.shared.config.lock().unwrap();
+                        cfg.rules.retain(|r| r.exe != exe);
+                        cfg.rules.push(Rule { exe, profile: self.new_rule_profile });
+                        config::save(&cfg);
+                        self.new_rule_exe.clear();
+                        self.error = None;
+                    }
+                    None => self.error = Some("Enter a program name ending in .exe, like game.exe.".into()),
+                }
+            }
+        });
     }
 
     fn capture_keys(&mut self, ctx: &egui::Context) {
@@ -316,6 +454,14 @@ impl App {
             let _ = self.set_hotkey(&current);
         }
     }
+
+    fn cancel_capture(&mut self) {
+        if self.capturing {
+            self.capturing = false;
+            let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
+            let _ = self.set_hotkey(&current);
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -338,15 +484,20 @@ impl eframe::App for App {
         }
         if self.overlay.just_shown.swap(false, Ordering::Relaxed) {
             self.had_focus = false;
+            self.windowed_apps = None;
+        }
+        if let Some(n) = self.overlay.shared.notice.lock().unwrap().take() {
+            self.error = Some(n);
         }
         if !self.overlay.shared.visible.load(Ordering::Relaxed) {
             return;
         }
+        self.update_levels(ctx);
         // Clicking anywhere else (back into the game) closes the panel.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         if focused {
             self.had_focus = true;
-        } else if self.had_focus && self.frames > 2 {
+        } else if self.had_focus && self.frames > 2 && debug_pin().is_none() {
             self.had_focus = false;
             self.cancel_capture();
             self.overlay.hide();
@@ -358,29 +509,44 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.list_shortfall = 0.0;
-        let response = egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
-            ui.set_width(WIDTH - 28.0);
+        let snap = self.overlay.shared.snapshot.lock().unwrap().clone();
+        let hide_profiles = self.overlay.shared.config.lock().unwrap().hide_profiles;
+        self.body_shortfall = 0.0;
+        let margin = egui::Margin { left: 16, right: 16, top: 14, bottom: 8 };
+        let response = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            ui.set_width(WIDTH - 32.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(if self.settings_open { "Settings" } else { "Volume" }).strong().size(15.0));
+                ui.set_height(26.0);
+                if self.settings_open {
+                    ui.label(RichText::new("Settings").size(15.0).color(TEXT));
+                } else if hide_profiles {
+                    ui.label(RichText::new("Volume").size(15.0).color(TEXT));
+                } else if let Some(p) = profile_bar(ui, snap.profile) {
+                    self.send(Cmd::Profile(p));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (icon, tip) = if self.settings_open { ("✕", "Back to volume") } else { ("⚙", "Settings") };
-                    if ui.add(egui::Button::new(RichText::new(icon).size(15.0)).frame(false)).on_hover_text(tip).clicked() {
+                    let (icon, tip) = if self.settings_open { ("Done", "Back to volume") } else { ("⚙", "Settings") };
+                    let b = egui::Button::new(RichText::new(icon).size(15.0).color(TEXT_DIM)).frame(false);
+                    if ui.add(b).on_hover_text(tip).clicked() {
                         self.cancel_capture();
                         self.settings_open = !self.settings_open;
                     }
                 });
             });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             if let Some(e) = &self.error {
-                ui.colored_label(Color32::from_rgb(255, 120, 110), e);
+                ui.colored_label(DANGER, e);
                 ui.add_space(6.0);
             }
-            if self.settings_open { self.settings(ui) } else { self.mixer(ui) }
+            let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+                if self.settings_open { self.settings(ui, &snap) } else { self.mixer(ui, &snap) }
+            });
+            // The body is squeezed to the current window height; remember how much more it wants.
+            self.body_shortfall = out.content_size.y.min(MAX_BODY_HEIGHT) - out.inner_rect.height();
         });
 
         // Fit the window to its content.
-        let height = (response.response.rect.height() + self.list_shortfall).ceil();
+        let height = (response.response.rect.height() + self.body_shortfall).ceil();
         if (height - self.overlay.height()).abs() >= 1.0 {
             self.overlay.height_bits.store(height.to_bits(), Ordering::Relaxed);
             if self.overlay.shared.visible.load(Ordering::Relaxed) {
@@ -391,68 +557,188 @@ impl eframe::App for App {
     }
 }
 
-impl App {
-    fn cancel_capture(&mut self) {
-        if self.capturing {
-            self.capturing = false;
-            let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
-            let _ = self.set_hotkey(&current);
+/// Debug builds only: EARSHOT_DEBUG_PIN keeps the panel open when it loses focus (for screenshots);
+/// the value "settings" also opens it on the settings page.
+fn debug_pin() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("EARSHOT_DEBUG_PIN").ok() } else { None }
+}
+
+// ---- Widgets ----
+
+/// Slim volume bar. The dim fill is the volume; the bright part inside it is what the app is playing right now.
+fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bool) -> Option<f32> {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click_and_drag());
+    let id = resp.id;
+    let mut new = None;
+    if let Some(p) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.is_pointer_button_down_on())
+    {
+        new = Some(((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+    }
+    if resp.drag_started() || resp.clicked() {
+        resp.request_focus();
+    }
+    let step = |up: bool| (value + if up { 0.02 } else { -0.02 }).clamp(0.0, 1.0);
+    if resp.has_focus() {
+        ui.input(|i| {
+            if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
+                new = Some(step(true));
+            } else if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
+                new = Some(step(false));
+            }
+        });
+    }
+    if resp.hovered() {
+        let wheel: f32 = ui.input(|i| {
+            i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum()
+        });
+        if wheel != 0.0 {
+            new = Some(step(wheel > 0.0));
+        }
+    }
+    let new = new.map(|v| (v * 100.0).round() / 100.0).filter(|v| (v - value).abs() > f32::EPSILON);
+
+    let target = new.unwrap_or(value);
+    let active = resp.dragged() || resp.is_pointer_button_down_on();
+    let shown = ui.ctx().animate_value_with_time(id.with("v"), target, if active { 0.0 } else { GLIDE });
+    let hot = ui.ctx().animate_bool_with_time(id.with("hot"), resp.hovered() || active || resp.has_focus(), 0.12);
+
+    let p = ui.painter();
+    let track_h = 8.0;
+    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
+    let radius = CornerRadius::same(4);
+    p.rect_filled(track, radius, TRACK);
+    let fill_w = track.width() * shown;
+    if fill_w > 0.5 {
+        let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, track_h));
+        let (dim, bright) =
+            if muted { (Color32::from_gray(78), Color32::from_gray(78)) } else { (ACCENT.gamma_multiply(0.42), ACCENT) };
+        p.rect_filled(fill, radius, dim);
+        let live_w = if muted { 0.0 } else { fill_w * level.clamp(0.0, 1.0) };
+        if live_w > 0.5 {
+            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(live_w, track_h)), radius, bright);
+        }
+    }
+    let handle_h = egui::lerp(14.0..=18.0, hot);
+    let x = (track.left() + fill_w).clamp(track.left() + 2.0, track.right() - 2.0);
+    let handle = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(4.0, handle_h));
+    p.rect_filled(handle, CornerRadius::same(2), Color32::WHITE);
+    if resp.has_focus() {
+        p.rect_stroke(track.expand(3.0), CornerRadius::same(6), Stroke::new(1.0, ACCENT), egui::StrokeKind::Outside);
+    }
+    let pct = (target * 100.0).round() as f64;
+    resp.widget_info(|| egui::WidgetInfo::slider(true, pct, format!("{name} volume")));
+    new
+}
+
+/// Speaker icon button. Returns true when clicked.
+fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() || resp.has_focus() {
+        p.circle_filled(rect.center(), 13.0, Color32::from_gray(48));
+    }
+    let color = if muted { DANGER } else if resp.hovered() { TEXT } else { TEXT_DIM };
+    paint_speaker(p, rect.center(), color, muted);
+    let tip = if muted { "Unmute" } else { "Mute" };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{tip} {name}")));
+    resp.on_hover_text(tip).clicked()
+}
+
+fn paint_speaker(p: &egui::Painter, c: Pos2, color: Color32, muted: bool) {
+    let body = Rect::from_min_max(Pos2::new(c.x - 7.0, c.y - 3.0), Pos2::new(c.x - 3.5, c.y + 3.0));
+    p.rect_filled(body, CornerRadius::same(1), color);
+    let cone = vec![
+        Pos2::new(c.x - 3.5, c.y - 3.0),
+        Pos2::new(c.x + 1.0, c.y - 7.0),
+        Pos2::new(c.x + 1.0, c.y + 7.0),
+        Pos2::new(c.x - 3.5, c.y + 3.0),
+    ];
+    p.add(egui::Shape::convex_polygon(cone, color, Stroke::NONE));
+    let s = Stroke::new(1.6, color);
+    if muted {
+        p.line_segment([Pos2::new(c.x + 4.0, c.y - 3.5), Pos2::new(c.x + 9.0, c.y + 3.5)], s);
+        p.line_segment([Pos2::new(c.x + 9.0, c.y - 3.5), Pos2::new(c.x + 4.0, c.y + 3.5)], s);
+    } else {
+        for r in [5.0f32, 8.5] {
+            let pts: Vec<Pos2> = (-4..=4)
+                .map(|i| {
+                    let a = i as f32 * 0.16;
+                    Pos2::new(c.x + 1.0 + r * a.cos(), c.y + r * a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, s));
         }
     }
 }
 
-/// One app: icon, name, mute button, 0–100 slider. Returns (new volume, new mute) if the user changed them.
-fn volume_row(
-    ui: &mut egui::Ui,
-    icon: Option<&TextureHandle>,
-    name: &str,
-    volume: f32,
-    muted: bool,
-) -> (Option<f32>, Option<bool>) {
-    let mut out = (None, None);
-    ui.horizontal(|ui| {
-        let size = Vec2::splat(28.0);
-        match icon {
-            Some(t) => {
-                ui.add(egui::Image::new((t.id(), size)));
-            }
-            None => {
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 13.0, Color32::from_gray(60));
+fn app_icon(ui: &mut egui::Ui, icon: Option<&TextureHandle>, name: &str, is_master: bool) {
+    let size = Vec2::splat(26.0);
+    match icon {
+        Some(t) => {
+            ui.add(egui::Image::new((t.id(), size)));
+        }
+        None => {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(7), Color32::from_gray(52));
+            if is_master {
+                paint_speaker(p, rect.center() + Vec2::new(-1.0, 0.0), TEXT, false);
+            } else {
                 let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(14.0), Color32::WHITE);
+                p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), TEXT);
             }
         }
-        ui.vertical(|ui| {
-            ui.add(egui::Label::new(RichText::new(name).size(13.0)).truncate());
-            ui.horizontal(|ui| {
-                let (glyph, tip) = if muted { ("🔇", "Unmute") } else { ("🔊", "Mute") };
-                let color = if muted { Color32::from_rgb(255, 120, 110) } else { ui.visuals().text_color() };
-                if ui.add(egui::Button::new(RichText::new(glyph).color(color)).frame(false)).on_hover_text(tip).clicked() {
-                    out.1 = Some(!muted);
-                }
-                let mut pct = (volume * 100.0).round();
-                ui.spacing_mut().slider_width = ui.available_width() - 40.0;
-                let r = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).step_by(1.0).show_value(false));
-                let mut changed = r.changed();
-                if r.hovered() {
-                    let wheel: f32 = ui.input(|i| {
-                        i.events.iter().map(|e| match e { egui::Event::MouseWheel { delta, .. } => delta.y, _ => 0.0 }).sum()
-                    });
-                    if wheel != 0.0 {
-                        pct = (pct + 2.0 * wheel.signum()).clamp(0.0, 100.0);
-                        changed = true;
-                    }
-                }
-                ui.label(RichText::new(format!("{pct:>3}")).monospace());
-                if changed {
-                    out.0 = Some(pct / 100.0);
-                }
-            });
+    }
+}
+
+/// A–E selector. The highlight glides to the clicked profile.
+fn profile_bar(ui: &mut egui::Ui, active: usize) -> Option<usize> {
+    let cell = Vec2::new(30.0, 24.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(cell.x * PROFILES as f32, cell.y), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(7), Color32::from_gray(38));
+    let x = ui.ctx().animate_value_with_time(ui.scope_id().with("profile_pill"), active as f32, GLIDE);
+    let pill = Rect::from_min_size(Pos2::new(rect.left() + x * cell.x, rect.top()), cell).shrink(2.0);
+    ui.painter().rect_filled(pill, CornerRadius::same(6), ACCENT);
+    let mut picked = None;
+    for (i, name) in PROFILE_NAMES.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(rect.left() + i as f32 * cell.x, rect.top()), cell);
+        let resp = ui.interact(r, ui.scope_id().with(("profile", i)), Sense::click());
+        let color = if i == active { Color32::WHITE } else if resp.hovered() { TEXT } else { TEXT_DIM };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *name, egui::FontId::proportional(13.0), color);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == active, format!("Profile {name}"))
         });
-    });
-    ui.add_space(4.0);
-    out
+        if resp.on_hover_text(format!("Profile {name}")).clicked() && i != active {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+fn profile_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, profile: &mut usize) -> bool {
+    let before = *profile;
+    egui::ComboBox::from_id_salt(id)
+        .width(80.0)
+        .selected_text(format!("Profile {}", PROFILE_NAMES[*profile]))
+        .show_ui(ui, |ui| {
+            for (i, n) in PROFILE_NAMES.iter().enumerate() {
+                ui.selectable_value(profile, i, format!("Profile {n}"));
+            }
+        });
+    *profile != before
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
+    ui.add_space(2.0);
+}
+
+/// "Game.EXE " -> Some("game.exe"); anything that isn't a bare exe name -> None.
+fn valid_exe(input: &str) -> Option<String> {
+    let s = input.trim().to_lowercase();
+    let ok = s.len() > 4 && s.ends_with(".exe") && !s.contains(['\\', '/', ':', '"']);
+    ok.then_some(s)
 }
 
 fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -510,9 +796,11 @@ fn style(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.visuals.panel_fill = BG;
         s.visuals.selection.bg_fill = ACCENT;
-        s.visuals.widgets.inactive.bg_fill = Color32::from_gray(70);
+        s.visuals.widgets.inactive.bg_fill = Color32::from_gray(52);
+        s.visuals.widgets.inactive.weak_bg_fill = Color32::from_gray(44);
+        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_gray(58);
         s.spacing.item_spacing = Vec2::new(8.0, 4.0);
-        s.spacing.slider_rail_height = 4.0;
+        s.spacing.button_padding = Vec2::new(10.0, 4.0);
     });
 }
 
@@ -553,5 +841,13 @@ mod tests {
             assert!(spec.parse::<HotKey>().is_ok(), "{spec}");
         }
         assert_eq!(pretty("ctrl+alt+V"), "Ctrl + Alt + V");
+    }
+
+    #[test]
+    fn exe_names_are_checked() {
+        assert_eq!(valid_exe(" Game.EXE "), Some("game.exe".into()));
+        assert_eq!(valid_exe(".exe"), None);
+        assert_eq!(valid_exe("game"), None);
+        assert_eq!(valid_exe(r"C:\games\game.exe"), None);
     }
 }
