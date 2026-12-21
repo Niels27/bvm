@@ -1,0 +1,63 @@
+# Earshot
+
+A small per-app volume mixer for Windows. Press a shortcut and a panel opens on top of whatever you're doing, games included. It lists every app that's playing audio, each with a 0 to 100 slider and a mute button.
+
+Unlike the Windows mixer and EarTrumpet, Earshot remembers each app's volume itself and puts it back every time the app starts making sound again, including after a reboot.
+
+## Using it
+
+- Ctrl + Alt + V opens or closes the panel. You can change the shortcut in Settings; a single key such as F9 works too.
+- Drag a slider, scroll the mouse wheel over it, or click the speaker icon to mute.
+- Esc, or clicking anywhere outside the panel, closes it.
+- The tray icon opens the panel on left-click. Right-click it for Settings and Quit.
+
+## Settings
+
+| Setting | What it does |
+| --- | --- |
+| Shortcut to open | Click it, then press the key or key combination you want. |
+| Start with Windows | Adds Earshot to your user's startup programs (`HKCU\...\Run`). It starts hidden in the tray. |
+| Where the panel opens | Bottom right, above the tray, or the center of the screen. Either way it opens on the monitor your mouse is on. |
+| Move the mouse onto the panel | Moves the cursor onto the panel when it opens. Useful in games that hide or lock the cursor. |
+
+## How volumes are remembered
+
+Settings and volumes are saved in `%APPDATA%\Earshot\config.json`, keyed by executable name (`spotify.exe`), so every window and process of an app shares one volume.
+
+- The first time Earshot sees an app, it saves that app's current volume.
+- When an app starts playing audio again (after a restart, a reboot, or reopening the app), Earshot applies the saved volume and keeps applying it for 8 seconds, because many apps and games reset their own volume while they load.
+- Changes you make in Earshot are saved. So are changes made elsewhere, such as in the Windows volume mixer.
+
+The master volume is shown for convenience. Windows already remembers that one, so Earshot doesn't save it.
+
+## Known limits
+
+- Games running in exclusive fullscreen don't let any other window draw on top of them. Borderless or windowed fullscreen works, and so does the "fullscreen" mode of most modern DirectX 12/Vulkan games, which Windows runs as borderless. If the panel doesn't appear over a game, switch that game to borderless.
+- Launching Earshot a second time does nothing while it's already running. Use the shortcut or the tray icon instead.
+
+Problems are logged to `%APPDATA%\Earshot\earshot.log`.
+
+## Building
+
+Requires Rust (stable, MSVC toolchain) on Windows.
+
+```powershell
+cargo build --release
+```
+
+The executable is `target\release\earshot.exe`, a single file with no installer. Put it somewhere permanent before you turn on "Start with Windows", because the startup entry points to wherever the exe is at that moment.
+
+If the project folder has a very long path and linking fails with `LNK1104`, build into a shorter folder:
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\temp\earshot-target"; cargo build --release
+```
+
+Tests: `cargo test`.
+
+## Code layout
+
+- `src/audio.rs`: background thread that owns all Windows Core Audio objects, lists sessions, and restores saved volumes (`reconcile` holds the rules).
+- `src/app.rs`: the egui panel, settings, global shortcut, and tray icon.
+- `src/win.rs`: Win32 helpers for placing and focusing the window, app names and icons, and autostart.
+- `src/config.rs`: settings file.

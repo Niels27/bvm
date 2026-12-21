@@ -1,0 +1,228 @@
+//! Thin Win32 helpers: process info, icons, autostart, and placing/focusing the overlay window.
+
+use crate::config::Position;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::ExtractIconExW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+
+pub struct IconRgba {
+    pub size: usize,
+    pub rgba: Vec<u8>,
+}
+
+pub fn process_path(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+/// The friendly name in the exe's version info ("Google Chrome" for chrome.exe).
+pub fn file_description(path: &str) -> Option<String> {
+    unsafe {
+        let path = HSTRING::from(path);
+        let size = GetFileVersionInfoSizeW(&path, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr().cast()).ok()?;
+
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        if !VerQueryValueW(data.as_ptr().cast(), w!("\\VarFileInfo\\Translation"), &mut ptr, &mut len).as_bool()
+            || len < 4
+        {
+            return None;
+        }
+        let lang = *(ptr as *const u16);
+        let codepage = *(ptr as *const u16).add(1);
+        let query = HSTRING::from(format!("\\StringFileInfo\\{lang:04x}{codepage:04x}\\FileDescription"));
+        if !VerQueryValueW(data.as_ptr().cast(), &query, &mut ptr, &mut len).as_bool() || len == 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr as *const u16, len as usize));
+        let s = s.trim_end_matches('\0').trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// The exe's large icon as straight RGBA.
+pub fn file_icon(path: &str) -> Option<IconRgba> {
+    unsafe {
+        let mut icon = HICON::default();
+        if ExtractIconExW(&HSTRING::from(path), 0, Some(&mut icon), None, 1) == 0 || icon.is_invalid() {
+            return None;
+        }
+        let result = icon_to_rgba(icon);
+        let _ = DestroyIcon(icon);
+        result
+    }
+}
+
+unsafe fn icon_to_rgba(icon: HICON) -> Option<IconRgba> {
+    unsafe {
+        let mut info = ICONINFO::default();
+        GetIconInfo(icon, &mut info).ok()?;
+        let free = |info: &ICONINFO| {
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+        };
+        if info.hbmColor.is_invalid() {
+            free(&info);
+            return None;
+        }
+        let mut bmp = BITMAP::default();
+        GetObjectW(info.hbmColor.into(), size_of::<BITMAP>() as i32, Some((&raw mut bmp).cast()));
+        let size = bmp.bmWidth.max(0) as usize;
+        if size == 0 || bmp.bmHeight as usize != size {
+            free(&info);
+            return None;
+        }
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size as i32,
+                biHeight: -(size as i32), // top-down rows
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; size * size * 4];
+        let dc = GetDC(None);
+        let lines = GetDIBits(dc, info.hbmColor, 0, size as u32, Some(px.as_mut_ptr().cast()), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        free(&info);
+        if lines == 0 {
+            return None;
+        }
+        // Old-style icons carry no alpha channel; treat them as opaque.
+        let has_alpha = px.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+        for p in px.as_chunks_mut::<4>().0 {
+            p.swap(0, 2); // BGRA -> RGBA
+            if !has_alpha {
+                p[3] = 255;
+            }
+        }
+        Some(IconRgba { size, rgba: px })
+    }
+}
+
+// ---- Launch at startup (HKCU Run key) ----
+
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("Earshot");
+
+pub fn autostart_enabled() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS }
+}
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let err = unsafe {
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmd: Vec<u16> =
+                format!("\"{}\" --hidden", exe.display()).encode_utf16().chain(Some(0)).collect();
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ.0, Some(cmd.as_ptr().cast()), (cmd.len() * 2) as u32)
+        } else {
+            let e = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
+            if e == ERROR_FILE_NOT_FOUND { ERROR_SUCCESS } else { e }
+        }
+    };
+    if err == ERROR_SUCCESS { Ok(()) } else { Err(windows::core::Error::from(err.to_hresult()).message()) }
+}
+
+// ---- Single instance ----
+
+/// Returns false if another Earshot is already running. The mutex lives until the process exits.
+pub fn claim_single_instance() -> bool {
+    unsafe {
+        let r = CreateMutexW(None, false, w!("Local\\Earshot.SingleInstance"));
+        r.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+// ---- Overlay window ----
+
+pub fn round_corners(hwnd: HWND) {
+    let pref = DWMWCP_ROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const pref).cast(), size_of_val(&pref) as u32);
+    }
+}
+
+/// Sizes and positions the window on the monitor under the mouse, topmost. Sizes are in egui points.
+pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, show: bool) {
+    unsafe {
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let (mut dpi, mut _y) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y);
+        let scale = dpi as f32 / 96.0;
+        let (w, h) = ((width_pt * scale).round() as i32, (height_pt * scale).round() as i32);
+        let wa = mi.rcWork;
+        let margin = (12.0 * scale) as i32;
+        let (x, y) = match pos {
+            Position::Center => (wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2),
+            Position::BottomRight => (wa.right - w - margin, wa.bottom - h - margin),
+        };
+        let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, flags);
+    }
+}
+
+pub fn hide(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+pub fn is_visible(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() }
+}
+
+/// Takes keyboard focus away from whatever is in front (a game, usually).
+pub fn focus(hwnd: HWND) {
+    unsafe {
+        if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+            return;
+        }
+        // Windows refuses focus changes it didn't see coming; borrowing the foreground
+        // thread's input state is the documented-by-folklore way around that.
+        let fg = GetForegroundWindow();
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let me = GetCurrentThreadId();
+        let attached = fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+    }
+}
+
+pub fn center_cursor_on(hwnd: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_ok() {
+            let _ = SetCursorPos((r.left + r.right) / 2, r.top + (r.bottom - r.top) / 3);
+        }
+    }
+}

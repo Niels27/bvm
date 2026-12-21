@@ -1,0 +1,67 @@
+// No console window in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod audio;
+mod config;
+mod win;
+
+use std::io::Write;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Appends a line to %APPDATA%\Earshot\earshot.log (trimmed when it passes 256 KB).
+pub fn log(msg: &str) {
+    let path = config::dir().join("earshot.log");
+    let _ = std::fs::create_dir_all(config::dir());
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+    #[cfg(debug_assertions)]
+    eprintln!("{msg}");
+}
+
+fn main() {
+    if !win::claim_single_instance() {
+        return; // shortcut: a second launch just exits; it could signal the running one to open instead.
+    }
+    let start_visible = !std::env::args().any(|a| a == "--hidden");
+
+    let shared = Arc::new(audio::Shared {
+        config: Mutex::new(config::load()),
+        snapshot: Mutex::default(),
+        icons: Mutex::default(),
+        visible: AtomicBool::new(false),
+        ctx: OnceLock::new(),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    audio::spawn(shared.clone(), rx);
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Earshot")
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_always_on_top()
+            .with_resizable(false)
+            .with_active(false)
+            // eframe shows the window after its first frame; keep that frame off-screen.
+            .with_position([-32000.0, -32000.0])
+            .with_inner_size([app::WIDTH, 300.0]),
+        ..Default::default()
+    };
+    let app_shared = shared.clone();
+    let result = eframe::run_native(
+        "Earshot",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app_shared, tx, start_visible)?))),
+    );
+    if let Err(e) = result {
+        log(&format!("window failed: {e}"));
+    }
+    config::save(&shared.config.lock().unwrap());
+}
