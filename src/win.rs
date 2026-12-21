@@ -233,6 +233,31 @@ pub fn is_visible(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd).as_bool() }
 }
 
+/// Whether this process runs as administrator.
+pub fn is_elevated() -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut info = TOKEN_ELEVATION::default();
+        let mut len = 0;
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some((&raw mut info).cast()), size, &mut len).is_ok();
+        let _ = CloseHandle(token);
+        ok && info.TokenIsElevated != 0
+    }
+}
+
+/// Starts `exe` as administrator, which shows the Windows prompt. False if that was refused.
+pub fn run_as_admin(exe: &std::path::Path, args: &str) -> bool {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    let (exe, args) = (HSTRING::from(exe.as_os_str()), HSTRING::from(args));
+    // ShellExecute reports success as a value above 32.
+    unsafe { ShellExecuteW(None, w!("runas"), &exe, &args, None, SW_SHOWNORMAL).0 as isize > 32 }
+}
+
 /// Takes keyboard focus away from whatever is in front (a game, usually).
 pub fn focus(hwnd: HWND) {
     unsafe {

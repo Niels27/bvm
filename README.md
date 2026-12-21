@@ -78,12 +78,13 @@ Settings and volumes are stored in `%APPDATA%\BVM\config.json`, keyed by executa
 ## Limits
 
 - A game in exclusive fullscreen cannot be drawn over. Borderless or windowed fullscreen works.
+- Some games, such as Genshin Impact, block the shortcut unless BVM also runs as administrator. Settings shows a warning sign next to Open on top of other windows when it doesn't; click it to restart that way.
 - Switching the default device, and enabling or disabling devices, use an undocumented Windows interface, as other audio switchers do. A Windows update could break it; BVM shows a message if a switch fails.
 
 ## Security and privacy
 
 - Network: no telemetry. Once a day, and when you click Check for updates, BVM asks `api.github.com` for the latest release of this repository. When you install an update it downloads `BVM.exe` and `SHA256SUMS.txt` from this repository's release. Turn off Check for updates daily in Settings to stop the daily request.
-- Permissions: runs without admin rights.
+- Permissions: runs without admin rights. You only need them for games that block the shortcut, and Windows asks you each time BVM is started that way.
 - Files: settings, the update check's state and `bvm.log` in `%APPDATA%\BVM`. Start with Windows adds a per-user startup entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 - Microphone: opened only while you run a mic test. Nothing is recorded or sent.
 - Processes: BVM reads the names of running programs, to list apps, apply profile rules and find the app in front.

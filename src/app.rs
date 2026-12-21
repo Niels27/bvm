@@ -8,6 +8,7 @@ use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
 use crate::devices::{self, DeviceRow};
 use crate::spatial;
 use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget, SwitchMode};
+use crate::update;
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 use global_hotkey::hotkey::HotKey;
@@ -892,12 +893,23 @@ impl App {
             ui.radio_value(&mut cfg.position, Position::Remembered, "Where I left it")
                 .on_hover_text("Drag the panel by its header; it opens there next time");
         });
-        let on_top = ui
-            .checkbox(&mut cfg.always_on_top, "Open on top of other windows")
-            .on_hover_text("Turn off to let other windows cover BVM; it then stays open when you click elsewhere");
-        if on_top.changed() {
-            win::set_on_top(self.overlay.hwnd(), cfg.always_on_top);
-        }
+        let mut restart_as_admin = false;
+        ui.horizontal(|ui| {
+            let on_top = ui
+                .checkbox(&mut cfg.always_on_top, "Open on top of other windows")
+                .on_hover_text("Turn off to let other windows cover BVM; it then stays open when you click elsewhere");
+            if on_top.changed() {
+                win::set_on_top(self.overlay.hwnd(), cfg.always_on_top);
+            }
+            if !win::is_elevated() {
+                let warning = egui::Label::new(RichText::new("\u{26A0}").color(Color32::from_rgb(230, 170, 60)))
+                    .sense(Sense::click());
+                restart_as_admin = ui
+                    .add(warning)
+                    .on_hover_text("Some games block the shortcut unless BVM runs as administrator.\nClick to restart it that way.")
+                    .clicked();
+            }
+        });
         ui.checkbox(&mut cfg.move_cursor, "When opened with the shortcut, move the mouse to")
             .on_hover_text("Useful in games that hide or lock the cursor");
         ui.add_enabled_ui(cfg.move_cursor, |ui| {
@@ -914,6 +926,14 @@ impl App {
         }
         drop(cfg);
 
+        // After the lock is released: quitting saves the settings.
+        if restart_as_admin {
+            let args = format!("{} {}", update::AFTER_UPDATE_ARG, std::process::id());
+            if std::env::current_exe().is_ok_and(|exe| win::run_as_admin(&exe, &args)) {
+                self.overlay.remember_position();
+                quit(&self.overlay.shared);
+            }
+        }
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
             let check = ui.checkbox(&mut cfg.close_to_tray, "Closing minimizes to tray");
