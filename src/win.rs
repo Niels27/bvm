@@ -179,12 +179,16 @@ pub fn round_corners(hwnd: HWND) {
     }
 }
 
-/// Sizes and positions the window on the monitor under the mouse, topmost. Sizes are in egui points.
-pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, show: bool) {
+/// Sizes and positions the window, topmost: at `last` when remembered and still on a screen,
+/// otherwise on the monitor under the mouse. Sizes are in egui points.
+pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, last: Option<[i32; 2]>, show: bool) {
     unsafe {
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);
-        let mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let saved = last.filter(|_| pos == Position::Remembered).map(|[x, y]| POINT { x, y });
+        // A monitor unplugged since leaves the saved spot off-screen; then it opens bottom right.
+        let saved = saved.filter(|p| !MonitorFromPoint(*p, MONITOR_DEFAULTTONULL).is_invalid());
+        let mon = MonitorFromPoint(saved.unwrap_or(cursor), MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(mon, &mut mi);
         let (mut dpi, mut _y) = (96u32, 96u32);
@@ -193,9 +197,10 @@ pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, show: boo
         let (w, h) = ((width_pt * scale).round() as i32, (height_pt * scale).round() as i32);
         let wa = mi.rcWork;
         let margin = (12.0 * scale) as i32;
-        let (x, y) = match pos {
-            Position::Center => (wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2),
-            Position::BottomRight => (wa.right - w - margin, wa.bottom - h - margin),
+        let (x, y) = match (pos, saved) {
+            (_, Some(p)) => (p.x, p.y),
+            (Position::Center, None) => (wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2),
+            (Position::BottomRight | Position::Remembered, None) => (wa.right - w - margin, wa.bottom - h - margin),
         };
         let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, flags);
@@ -209,6 +214,12 @@ pub fn resize(hwnd: HWND, width_pt: f32, height_pt: f32) {
         let (w, h) = ((width_pt * scale).round() as i32, (height_pt * scale).round() as i32);
         let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+}
+
+/// The window's top-left corner in screen pixels.
+pub fn top_left(hwnd: HWND) -> Option<[i32; 2]> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok().map(|_| [r.left, r.top])
 }
 
 pub fn hide(hwnd: HWND) {

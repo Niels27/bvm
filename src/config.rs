@@ -11,6 +11,8 @@ pub const PROFILE_NAMES: [&str; PROFILES] = ["A", "B", "C", "D", "E"];
 pub enum Position {
     Center,
     BottomRight,
+    /// Wherever the user last dragged it (`last_pos`).
+    Remembered,
 }
 
 /// Where the mouse goes when the panel opens (if move_cursor is on).
@@ -47,6 +49,8 @@ pub struct Config {
     /// global-hotkey syntax, e.g. "ctrl+alt+V" or "F9".
     pub hotkey: String,
     pub position: Position,
+    /// Top-left corner in screen pixels, for Position::Remembered.
+    pub last_pos: Option<[i32; 2]>,
     /// Put the mouse on the panel when it opens (handy in games that hide the cursor).
     pub move_cursor: bool,
     pub snap_to: SnapTarget,
@@ -79,6 +83,7 @@ impl Default for Config {
         Self {
             hotkey: "ctrl+alt+V".into(),
             position: Position::BottomRight,
+            last_pos: None,
             move_cursor: false,
             snap_to: SnapTarget::Center,
             hide_profiles: false,

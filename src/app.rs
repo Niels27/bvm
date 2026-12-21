@@ -70,16 +70,16 @@ impl Overlay {
     }
 
     fn show(&self, by_shortcut: bool) {
-        let (pos, move_cursor, snap_to) = {
+        let (pos, last_pos, move_cursor, snap_to) = {
             let c = self.shared.config.lock().unwrap();
-            (c.position, c.move_cursor, c.snap_to)
+            (c.position, c.last_pos, c.move_cursor, c.snap_to)
         };
         *self.came_from.lock().unwrap() = win::foreground_exe();
         self.shared.visible.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Refresh);
         self.just_shown.store(true, Ordering::Relaxed);
         self.moved.store(false, Ordering::Relaxed);
-        win::place(self.hwnd(), WIDTH, self.height(), pos, true);
+        win::place(self.hwnd(), WIDTH, self.height(), pos, last_pos, true);
         win::focus(self.hwnd());
         if move_cursor && by_shortcut {
             if snap_to == SnapTarget::Center {
@@ -91,7 +91,23 @@ impl Overlay {
         self.ctx.request_repaint();
     }
 
+    /// With "Where I left it", saves where the panel is now.
+    fn remember_position(&self) {
+        if !win::is_visible(self.hwnd()) {
+            return;
+        }
+        let mut c = self.shared.config.lock().unwrap();
+        if c.position == Position::Remembered {
+            let now = win::top_left(self.hwnd());
+            if now.is_some() && now != c.last_pos {
+                c.last_pos = now;
+                config::save(&c);
+            }
+        }
+    }
+
     fn hide(&self) {
+        self.remember_position();
         self.shared.visible.store(false, Ordering::Relaxed);
         win::hide(self.hwnd());
     }
@@ -369,6 +385,8 @@ impl App {
         let kind = if d.input { "input" } else { "output" };
         let mut actions: Vec<Cmd> = Vec::new();
         let (mut star, mut settings) = (false, false);
+        // Vertical centre of the slider within the row, measured once it is laid out.
+        let mut slider_y = 27.0;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let dot_tip = if d.default { format!("Default {kind}") } else { format!("Make this the default {kind}") };
@@ -396,6 +414,7 @@ impl App {
                         self.overrides.insert(key.clone(), (v, Instant::now()));
                         actions.push(Cmd::DeviceVolume(d.id.clone(), v));
                     }
+                    slider_y = handle.y - ui.max_rect().top();
                     self.handles.insert(key.clone(), handle);
                 }
             });
@@ -408,28 +427,35 @@ impl App {
                 }
                 return;
             }
-            let star_tip = if favorite { "Starred: the switcher tray icon cycles through starred outputs" } else { "Star" };
-            star = icon_button(ui, star_tip, |p, c, color| paint_star(p, c, if favorite { ACCENT } else { color }, favorite))
-                .clicked();
-            if d.input {
-                let tip = if testing { "Stop the mic test" } else { "Test: speak and watch the bar" };
-                if icon_button(ui, tip, |p, c, color| paint_mic_test(p, c, if testing { ACCENT } else { color })).clicked() {
-                    actions.push(Cmd::MicTest((!testing).then(|| d.id.clone())));
-                }
-                self.effects_button(ui, d, &mut actions);
-            } else {
-                if icon_button(ui, "Play a test sound", paint_play).clicked() {
-                    actions.push(Cmd::TestTone(d.id.clone()));
-                }
-                self.spatial_button(ui, d, &mut actions);
-            }
-            settings = icon_button(ui, "Windows settings for this device", |p, c, color| {
-                p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
-            })
-            .clicked();
-            if mute_button(ui, d.muted, &d.name, d.input, ICON) {
-                actions.push(Cmd::DeviceMute(d.id.clone(), !d.muted));
-            }
+            // Icons sit on the slider's line, not centred between the name and the slider.
+            ui.allocate_ui_with_layout(Vec2::new(5.0 * ICON + 8.0, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add_space((slider_y - ICON / 2.0).max(0.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                            let star_tip = if favorite { "Starred: the switcher tray icon cycles through starred outputs" } else { "Star" };
+                            star = icon_button(ui, star_tip, |p, c, color| paint_star(p, c, if favorite { ACCENT } else { color }, favorite))
+                                .clicked();
+                            if d.input {
+                                let tip = if testing { "Stop the mic test" } else { "Test: speak and watch the bar" };
+                                if icon_button(ui, tip, |p, c, color| paint_mic_test(p, c, if testing { ACCENT } else { color })).clicked() {
+                                    actions.push(Cmd::MicTest((!testing).then(|| d.id.clone())));
+                                }
+                                self.effects_button(ui, d, &mut actions);
+                            } else {
+                                if icon_button(ui, "Play a test sound", paint_play).clicked() {
+                                    actions.push(Cmd::TestTone(d.id.clone()));
+                                }
+                                self.spatial_button(ui, d, &mut actions);
+                            }
+                            settings = icon_button(ui, "Windows settings for this device", |p, c, color| {
+                                p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
+                            })
+                            .clicked();
+                            if mute_button(ui, d.muted, &d.name, d.input, ICON) {
+                                actions.push(Cmd::DeviceMute(d.id.clone(), !d.muted));
+                            }
+                });
+            });
         });
         egui::Popup::context_menu(&row.response.interact(Sense::click())).show(|ui| {
             let (label, on) = if d.enabled { ("Disable device", false) } else { ("Enable device", true) };
@@ -596,6 +622,8 @@ impl App {
             ui.label("Open at");
             ui.radio_value(&mut cfg.position, Position::BottomRight, "Bottom right");
             ui.radio_value(&mut cfg.position, Position::Center, "Center");
+            ui.radio_value(&mut cfg.position, Position::Remembered, "Where I left it")
+                .on_hover_text("Drag the panel by its header; it opens there next time");
         });
         ui.checkbox(&mut cfg.move_cursor, "When opened with the shortcut, move the mouse to")
             .on_hover_text("Useful in games that hide or lock the cursor");
@@ -622,6 +650,7 @@ impl App {
         }
         ui.add_space(gap);
         if ui.button("Quit SAM").clicked() {
+            self.overlay.remember_position();
             quit(&self.overlay.shared);
         }
     }
@@ -731,6 +760,7 @@ impl App {
             self.cancel_capture();
             self.overlay.hide();
         } else {
+            self.overlay.remember_position();
             quit(&self.overlay.shared);
         }
     }
@@ -822,7 +852,7 @@ impl eframe::App for App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit SAM" };
-                    if ui.add(header_button("×", 18.0)).on_hover_text(close_tip).clicked() {
+                    if close_button(ui).on_hover_text(close_tip).clicked() {
                         self.close();
                     }
                     let (icon, tip) = if self.settings_open { ("Go back", "Back to the panel") } else { ("⚙", "Settings") };
@@ -864,8 +894,11 @@ impl eframe::App for App {
                 if self.overlay.moved.load(Ordering::Relaxed) {
                     win::resize(self.overlay.hwnd(), WIDTH, height);
                 } else {
-                    let pos = self.overlay.shared.config.lock().unwrap().position;
-                    win::place(self.overlay.hwnd(), WIDTH, height, pos, false);
+                    let (pos, last) = {
+                        let c = self.overlay.shared.config.lock().unwrap();
+                        (c.position, c.last_pos)
+                    };
+                    win::place(self.overlay.hwnd(), WIDTH, height, pos, last, false);
                 }
             }
         }
@@ -1218,6 +1251,7 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
             overlay.open_settings.store(true, Ordering::Relaxed);
             overlay.show(false);
         } else if e.id == quit_id {
+            overlay.remember_position();
             quit(&overlay.shared);
         }
     })));
@@ -1323,6 +1357,20 @@ fn pretty(spec: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" + ")
+}
+
+/// The header's close button: a large × raised a little so it lines up with the gear.
+fn close_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let v = ui.style().interact(&resp);
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, v.corner_radius, v.weak_bg_fill);
+    }
+    let color = if resp.hovered() { Color32::WHITE } else { TEXT_DIM };
+    let at = rect.center() - Vec2::new(0.0, 2.0);
+    ui.painter().text(at, egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(23.0), color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+    resp
 }
 
 /// Borderless header button (settings, done, close) that gets a soft background on hover.

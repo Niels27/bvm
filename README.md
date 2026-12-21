@@ -36,7 +36,7 @@ Turn on "Show a device switcher icon in the tray" to get a second tray icon with
 | --- | --- |
 | Shortcut to open | Click it, then press the key or key combination you want. |
 | Start with Windows | Adds SAM to your user's startup programs (`HKCU\...\Run`). It starts hidden in the tray. |
-| Where the panel opens | Bottom right, above the tray, or the center of the screen. Either way it opens on the monitor your mouse is on. |
+| Where the panel opens | Bottom right, above the tray, or the center of the screen, on the monitor your mouse is on. Or "Where I left it": drag the panel by its header and it opens in that spot from then on. If that spot's monitor is gone, it opens bottom right. |
 | Closing minimizes to tray | On by default: the X button and Alt+F4 hide the panel. Turn it off and they quit SAM. |
 | Classic Windows volume icon | Shows the Windows speaker icon in the tray instead of the SAM logo. |
 | Move the mouse when opened with the shortcut | Off by default. When you open the panel with the shortcut, the mouse moves onto it. Useful in games that hide or lock the cursor. Opening it from the tray never moves the mouse. Choose where it lands: the middle of the panel, the master volume bar, or the bar of the app you were using when you opened the panel. |
