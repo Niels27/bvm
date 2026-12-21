@@ -19,7 +19,8 @@ Unlike the Windows mixer and EarTrumpet, Earshot remembers each app's volume its
 | Shortcut to open | Click it, then press the key or key combination you want. |
 | Start with Windows | Adds Earshot to your user's startup programs (`HKCU\...\Run`). It starts hidden in the tray. |
 | Where the panel opens | Bottom right, above the tray, or the center of the screen. Either way it opens on the monitor your mouse is on. |
-| Move the mouse onto the panel | Moves the cursor onto the panel when it opens. Useful in games that hide or lock the cursor. |
+| Classic Windows volume icon | Shows the Windows speaker icon in the tray instead of the Earshot logo. |
+| Move the mouse onto the panel | Moves the cursor onto the panel when it opens, useful in games that hide or lock the cursor. Choose where it lands: the middle of the panel, the master volume bar, or the bar of the app you were using when you opened the panel. |
 | Spatial sound | Off, Windows Sonic, or whatever Dolby or DTS formats your output device supports. This is the same setting as in Windows Sound settings. |
 | Hide the profile buttons | Hides A to E in the panel. The active profile and any app rules keep working. |
 | App rules | Pick a program (for example game.exe) and a profile. While that program runs, Earshot switches to that profile. When it closes, the profile you had before comes back. If several rules match, the one highest in the list wins. |
@@ -67,3 +68,4 @@ Tests: `cargo test`.
 - `src/win.rs`: Win32 helpers for placing and focusing the window, app names and icons, and autostart.
 - `src/config.rs`: settings file and profiles.
 - `src/spatial.rs`: reads and sets the spatial sound format of the default output device.
+- `assets/earshot.ico`: the app icon, embedded in the exe by `build.rs`. `assets/make-icon.ps1` redraws it.

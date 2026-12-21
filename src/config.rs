@@ -13,6 +13,17 @@ pub enum Position {
     BottomRight,
 }
 
+/// Where the mouse goes when the panel opens (if move_cursor is on).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum SnapTarget {
+    /// Middle of the panel.
+    Center,
+    /// The master volume bar.
+    Master,
+    /// The bar of the app that was in front when the panel opened, else the master bar.
+    App,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct AppVolume {
     /// 0.0..=1.0, the scale Windows uses.
@@ -38,7 +49,10 @@ pub struct Config {
     pub position: Position,
     /// Put the mouse on the panel when it opens (handy in games that hide the cursor).
     pub move_cursor: bool,
+    pub snap_to: SnapTarget,
     pub hide_profiles: bool,
+    /// Show the Windows speaker icon in the tray instead of the Earshot logo.
+    pub classic_tray_icon: bool,
     /// Index into `profiles` of the active profile.
     pub profile: usize,
     pub profiles: Vec<Volumes>,
@@ -56,7 +70,9 @@ impl Default for Config {
             hotkey: "ctrl+alt+V".into(),
             position: Position::BottomRight,
             move_cursor: true,
+            snap_to: SnapTarget::Center,
             hide_profiles: false,
+            classic_tray_icon: false,
             profile: 0,
             profiles: vec![Volumes::new(); PROFILES],
             rules: Vec::new(),

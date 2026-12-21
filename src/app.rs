@@ -1,7 +1,7 @@
 //! The overlay panel: profile bar, mixer, settings, global shortcut and tray icon.
 
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot};
-use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule};
+use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget};
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 use global_hotkey::hotkey::HotKey;
@@ -41,6 +41,10 @@ struct Overlay {
     height_bits: AtomicU32,
     just_shown: AtomicBool,
     open_settings: AtomicBool,
+    /// Exe of the app that was in front when the panel opened (for snapping the mouse to its bar).
+    came_from: std::sync::Mutex<Option<String>>,
+    /// Move the mouse onto a volume bar once the next frame has laid the bars out.
+    snap_pending: AtomicBool,
 }
 
 impl Overlay {
@@ -57,17 +61,22 @@ impl Overlay {
     }
 
     fn show(&self) {
-        let (pos, move_cursor) = {
+        let (pos, move_cursor, snap_to) = {
             let c = self.shared.config.lock().unwrap();
-            (c.position, c.move_cursor)
+            (c.position, c.move_cursor, c.snap_to)
         };
+        *self.came_from.lock().unwrap() = win::foreground_exe();
         self.shared.visible.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Refresh);
         self.just_shown.store(true, Ordering::Relaxed);
         win::place(self.hwnd(), WIDTH, self.height(), pos, true);
         win::focus(self.hwnd());
         if move_cursor {
-            win::center_cursor_on(self.hwnd());
+            if snap_to == SnapTarget::Center {
+                win::center_cursor_on(self.hwnd());
+            } else {
+                self.snap_pending.store(true, Ordering::Relaxed);
+            }
         }
         self.ctx.request_repaint();
     }
@@ -88,6 +97,10 @@ pub struct App {
     overrides: HashMap<String, (f32, Instant)>,
     /// Smoothed meter levels: jump up instantly, fall back slowly, like a real meter.
     levels: HashMap<String, f32>,
+    /// Where each bar's handle was drawn this frame, for snapping the mouse.
+    handles: HashMap<String, Pos2>,
+    /// Windows' speaker icon, shown next to the tray-icon setting; loaded the first time settings open.
+    classic_icon: Option<Option<TextureHandle>>,
     settings_open: bool,
     capturing: bool,
     had_focus: bool,
@@ -97,7 +110,9 @@ pub struct App {
     new_rule_profile: usize,
     /// Programs with a window, listed when the user adds a rule; loaded when the menu first opens.
     windowed_apps: Option<Vec<String>>,
-    body_shortfall: f32,
+    /// Height the panel wants, from its content only. Deriving it from the current window size
+    /// made it flip between two values at fractional scaling (pixel rounding), shaking the window.
+    wanted_height: f32,
     /// Frames rendered; the first is shown by eframe itself, so start-up placement happens on the second.
     frames: u32,
     start_visible: bool,
@@ -127,6 +142,8 @@ impl App {
             height_bits: AtomicU32::new(300f32.to_bits()),
             just_shown: AtomicBool::new(false),
             open_settings: AtomicBool::new(false),
+            came_from: Default::default(),
+            snap_pending: AtomicBool::new(false),
         });
 
         let hotkey_id = Arc::new(AtomicU32::new(0));
@@ -146,6 +163,8 @@ impl App {
             textures: HashMap::new(),
             overrides: HashMap::new(),
             levels: HashMap::new(),
+            handles: HashMap::new(),
+            classic_icon: None,
             settings_open: debug_pin().as_deref() == Some("settings"),
             capturing: false,
             had_focus: false,
@@ -154,7 +173,7 @@ impl App {
             new_rule_exe: String::new(),
             new_rule_profile: 1,
             windowed_apps: None,
-            body_shortfall: 0.0,
+            wanted_height: 300.0,
             frames: 0,
             start_visible,
         };
@@ -268,7 +287,9 @@ impl App {
                         });
                     });
                 });
-                changed = level_slider(ui, &app.name, value, level, app.muted);
+                let (new, handle) = level_slider(ui, &app.name, value, level, app.muted);
+                changed = new;
+                self.handles.insert(app.key.clone(), handle);
             });
             toggled = mute_button(ui, app.muted, &app.name);
         });
@@ -352,10 +373,36 @@ impl App {
             self.error = Some(format!("Couldn't change start-up setting: {e}"));
             self.autostart = win::autostart_enabled();
         }
+        let ctx = ui.ctx().clone();
+        let classic_icon = self
+            .classic_icon
+            .get_or_insert_with(|| {
+                let icon = win::classic_volume_rgba(32)?;
+                let img = egui::ColorImage::from_rgba_unmultiplied([icon.size, icon.size], &icon.rgba);
+                Some(ctx.load_texture("classic_volume", img, egui::TextureOptions::LINEAR))
+            })
+            .clone();
         let mut cfg = self.overlay.shared.config.lock().unwrap();
         let before = cfg.clone();
+        if let Some(tex) = classic_icon {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut cfg.classic_tray_icon, "Use the classic Windows volume icon in the tray").changed() {
+                    set_tray_icon(cfg.classic_tray_icon);
+                }
+                ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))));
+            });
+        }
         ui.checkbox(&mut cfg.move_cursor, "Move the mouse onto the panel when it opens")
             .on_hover_text("Useful in games that hide or lock the cursor");
+        ui.add_enabled_ui(cfg.move_cursor, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.radio_value(&mut cfg.snap_to, SnapTarget::Center, "Center");
+                ui.radio_value(&mut cfg.snap_to, SnapTarget::Master, "Master volume");
+                ui.radio_value(&mut cfg.snap_to, SnapTarget::App, "Current app")
+                    .on_hover_text("The bar of the app you were in when you opened the panel");
+            });
+        });
         ui.horizontal(|ui| {
             ui.label("Open at");
             ui.radio_value(&mut cfg.position, Position::BottomRight, "Bottom right");
@@ -455,6 +502,22 @@ impl App {
         }
     }
 
+    /// Puts the mouse on the master bar or the bar of the app the user came from; the panel's middle if neither is shown.
+    fn snap_cursor(&self, ctx: &egui::Context) {
+        let target = match self.overlay.shared.config.lock().unwrap().snap_to {
+            SnapTarget::App => self.overlay.came_from.lock().unwrap().clone(),
+            _ => None,
+        };
+        let handle = target.and_then(|k| self.handles.get(&k)).or_else(|| self.handles.get(MASTER_KEY));
+        match handle {
+            Some(p) => {
+                let ppp = ctx.pixels_per_point();
+                win::move_cursor_to(self.overlay.hwnd(), (p.x * ppp).round() as i32, (p.y * ppp).round() as i32);
+            }
+            None => win::center_cursor_on(self.overlay.hwnd()),
+        }
+    }
+
     fn cancel_capture(&mut self) {
         if self.capturing {
             self.capturing = false;
@@ -511,9 +574,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.overlay.shared.snapshot.lock().unwrap().clone();
         let hide_profiles = self.overlay.shared.config.lock().unwrap().hide_profiles;
-        self.body_shortfall = 0.0;
         let margin = egui::Margin { left: 16, right: 16, top: 14, bottom: 8 };
-        let response = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        self.handles.clear();
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_width(WIDTH - 32.0);
             ui.horizontal(|ui| {
                 ui.set_height(26.0);
@@ -521,7 +584,7 @@ impl eframe::App for App {
                     ui.label(RichText::new("Settings").size(15.0).color(TEXT));
                 } else if hide_profiles {
                     ui.label(RichText::new("Volume").size(15.0).color(TEXT));
-                } else if let Some(p) = profile_bar(ui, snap.profile) {
+                } else if let Some(p) = profile_bar(ui, snap.profile, ui.available_width() - 40.0) {
                     self.send(Cmd::Profile(p));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -541,18 +604,21 @@ impl eframe::App for App {
             let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                 if self.settings_open { self.settings(ui, &snap) } else { self.mixer(ui, &snap) }
             });
-            // The body is squeezed to the current window height; remember how much more it wants.
-            self.body_shortfall = out.content_size.y.min(MAX_BODY_HEIGHT) - out.inner_rect.height();
+            let above_body = out.inner_rect.top() - ui.min_rect().top();
+            self.wanted_height = above_body + out.content_size.y.min(MAX_BODY_HEIGHT);
         });
 
         // Fit the window to its content.
-        let height = (response.response.rect.height() + self.body_shortfall).ceil();
+        let height = (self.wanted_height + margin.sum().y).ceil();
         if (height - self.overlay.height()).abs() >= 1.0 {
             self.overlay.height_bits.store(height.to_bits(), Ordering::Relaxed);
             if self.overlay.shared.visible.load(Ordering::Relaxed) {
                 let pos = self.overlay.shared.config.lock().unwrap().position;
                 win::place(self.overlay.hwnd(), WIDTH, height, pos, false);
             }
+        }
+        if self.overlay.snap_pending.swap(false, Ordering::Relaxed) {
+            self.snap_cursor(ui.ctx());
         }
     }
 }
@@ -566,7 +632,8 @@ fn debug_pin() -> Option<String> {
 // ---- Widgets ----
 
 /// Slim volume bar. The dim fill is the volume; the bright part inside it is what the app is playing right now.
-fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bool) -> Option<f32> {
+/// Returns the new value if the user changed it, and where the handle is drawn.
+fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bool) -> (Option<f32>, Pos2) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click_and_drag());
     let id = resp.id;
     let mut new = None;
@@ -628,7 +695,7 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
     }
     let pct = (target * 100.0).round() as f64;
     resp.widget_info(|| egui::WidgetInfo::slider(true, pct, format!("{name} volume")));
-    new
+    (new, handle.center())
 }
 
 /// Speaker icon button. Returns true when clicked.
@@ -692,18 +759,23 @@ fn app_icon(ui: &mut egui::Ui, icon: Option<&TextureHandle>, name: &str, is_mast
     }
 }
 
-/// A–E selector. The highlight glides to the clicked profile.
-fn profile_bar(ui: &mut egui::Ui, active: usize) -> Option<usize> {
-    let cell = Vec2::new(30.0, 24.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(cell.x * PROFILES as f32, cell.y), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(7), Color32::from_gray(38));
-    let x = ui.ctx().animate_value_with_time(ui.scope_id().with("profile_pill"), active as f32, GLIDE);
-    let pill = Rect::from_min_size(Pos2::new(rect.left() + x * cell.x, rect.top()), cell).shrink(2.0);
-    ui.painter().rect_filled(pill, CornerRadius::same(6), ACCENT);
+/// A–E as five separate buttons across the header; the active one is filled.
+fn profile_bar(ui: &mut egui::Ui, active: usize, width: f32) -> Option<usize> {
+    let gap = 6.0;
+    let cell = Vec2::new((width - gap * (PROFILES - 1) as f32) / PROFILES as f32, 26.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, cell.y), Sense::hover());
     let mut picked = None;
     for (i, name) in PROFILE_NAMES.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(rect.left() + i as f32 * cell.x, rect.top()), cell);
+        let r = Rect::from_min_size(Pos2::new(rect.left() + i as f32 * (cell.x + gap), rect.top()), cell);
         let resp = ui.interact(r, ui.scope_id().with(("profile", i)), Sense::click());
+        let fill = if i == active {
+            ACCENT
+        } else if resp.hovered() {
+            Color32::from_gray(52)
+        } else {
+            Color32::from_gray(40)
+        };
+        ui.painter().rect_filled(r, CornerRadius::same(6), fill);
         let color = if i == active { Color32::WHITE } else if resp.hovered() { TEXT } else { TEXT_DIM };
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *name, egui::FontId::proportional(13.0), color);
         resp.widget_info(|| {
@@ -748,7 +820,7 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
     let menu = Menu::with_items(&[&open, &settings, &quit_item])?;
     let tray = TrayIconBuilder::new()
         .with_tooltip("Earshot")
-        .with_icon(Icon::from_rgba(speaker_icon(32), 32, 32)?)
+        .with_icon(tray_icon(overlay.shared.config.lock().unwrap().classic_tray_icon).ok_or("no tray icon available")?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?;
@@ -804,33 +876,22 @@ fn style(ctx: &egui::Context) {
     });
 }
 
-/// A small speaker with sound waves, drawn in code so the exe needs no image files.
-fn speaker_icon(size: u32) -> Vec<u8> {
-    let inside = |x: f32, y: f32| -> bool {
-        let (dx, dy) = (x - 0.42, y - 0.5);
-        let r = (dx * dx + dy * dy).sqrt();
-        let body = (0.1..0.3).contains(&x) && (0.36..0.64).contains(&y);
-        let cone = (0.3..0.5).contains(&x) && dy.abs() <= 0.14 + (x - 0.3) * 1.2;
-        let wave = dx > 0.0 && dy.abs() < dx * 1.1 && ((0.2..0.27).contains(&r) || (0.34..0.41).contains(&r));
-        body || cone || wave
-    };
-    let mut px = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            // 4x4 supersampling for smooth edges.
-            let hits = (0..16)
-                .filter(|i| {
-                    let fx = (x as f32 + (i % 4) as f32 / 4.0 + 0.125) / size as f32;
-                    let fy = (y as f32 + (i / 4) as f32 / 4.0 + 0.125) / size as f32;
-                    inside(fx, fy)
-                })
-                .count();
-            px.extend_from_slice(&[ACCENT.r(), ACCENT.g(), ACCENT.b(), (hits * 255 / 16) as u8]);
-        }
-    }
-    px
+/// The tray icon: the Earshot logo embedded in the exe, or the speaker Windows uses for its own volume icon.
+fn tray_icon(classic: bool) -> Option<Icon> {
+    let size = win::small_icon_size();
+    let classic = classic.then(|| win::classic_volume_icon(size)).flatten().map(|h| Icon::from_handle(h.0 as isize));
+    classic.or_else(|| Icon::from_resource(1, Some((size as u32, size as u32))).ok())
 }
 
+fn set_tray_icon(classic: bool) {
+    TRAY.with(|t| {
+        if let Some(tray) = t.borrow().as_ref()
+            && let Err(e) = tray.set_icon(tray_icon(classic))
+        {
+            crate::log(&format!("changing tray icon: {e}"));
+        }
+    });
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -274,3 +274,53 @@ pub fn windowed_apps() -> Vec<String> {
     names.dedup();
     names
 }
+
+/// Lowercase exe name of the app in front, unless it is Earshot itself.
+pub fn foreground_exe() -> Option<String> {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let path = process_path(pid)?;
+        Some(path.rsplit(['\\', '/']).next()?.to_lowercase())
+    }
+}
+
+/// Moves the mouse to a point given in pixels inside the window's client area.
+pub fn move_cursor_to(hwnd: HWND, x: i32, y: i32) {
+    unsafe {
+        let mut p = POINT { x, y };
+        if windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p).as_bool() {
+            let _ = SetCursorPos(p.x, p.y);
+        }
+    }
+}
+
+/// Small-icon size in pixels (16 at 100% scaling), what the tray shows.
+pub fn small_icon_size() -> i32 {
+    unsafe { GetSystemMetrics(SM_CXSMICON) }
+}
+
+/// Windows' own speaker-with-waves icon (the one its volume tray icon used), at `size` pixels.
+pub fn classic_volume_icon(size: i32) -> Option<HICON> {
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let path: Vec<u16> = format!(r"{windir}\System32\SndVolSSO.dll").encode_utf16().collect();
+    let mut file = [0u16; 260];
+    let n = path.len().min(259);
+    file[..n].copy_from_slice(&path[..n]);
+    let mut icon = [HICON::default()];
+    // Index 5 is the speaker with three waves.
+    let n = unsafe { PrivateExtractIconsW(&file, 5, size, size, Some(&mut icon), None, 0) };
+    (n == 1 && !icon[0].is_invalid()).then_some(icon[0])
+}
+
+pub fn classic_volume_rgba(size: i32) -> Option<IconRgba> {
+    let icon = classic_volume_icon(size)?;
+    unsafe {
+        let r = icon_to_rgba(icon);
+        let _ = DestroyIcon(icon);
+        r
+    }
+}
