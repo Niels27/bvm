@@ -696,21 +696,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
-name = "earshot"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui",
- "global-hotkey",
- "raw-window-handle",
- "serde",
- "serde_json",
- "tray-icon",
- "windows 0.101.0",
- "winresource",
-]
-
-[[package]]
 name = "ecolor"
 version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2514,6 +2499,22 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sam"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "global-hotkey",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tray-icon",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+ "winresource",
+]
 
 [[package]]
 name = "scoped-tls"

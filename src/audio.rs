@@ -2,6 +2,7 @@
 //! applies the user's changes, switches profiles, and restores saved volumes whenever a session appears.
 
 use crate::config::{AppVolume, PROFILES};
+use crate::devices::{self, DeviceRow, LiveDevice};
 use crate::spatial::{self, SpatialState};
 use crate::win::{self, IconRgba};
 use std::collections::HashMap;
@@ -36,6 +37,8 @@ pub struct Snapshot {
     pub profile: usize,
     /// None when the output device has no spatial sound support.
     pub spatial: Option<SpatialState>,
+    /// Active outputs, then active inputs.
+    pub devices: Vec<DeviceRow>,
 }
 
 pub enum Cmd {
@@ -48,13 +51,20 @@ pub enum Cmd {
     Spatial(String),
     /// Wake the thread so the list is fresh when the panel opens.
     Refresh,
+    /// Endpoint volume / mute of any output or input device, by endpoint id.
+    DeviceVolume(String, f32),
+    DeviceMute(String, bool),
+    /// Make this device Windows' default for its direction.
+    SetDefault(String),
+    /// Play a short chime on this output device.
+    TestTone(String),
 }
 
 pub struct Shared {
     pub config: Mutex<crate::config::Config>,
     pub snapshot: Mutex<Snapshot>,
     pub icons: Mutex<HashMap<String, Arc<IconRgba>>>,
-    /// Current peak level (0..1) per app key and MASTER_KEY, updated only while the panel is open.
+    /// Current peak level (0..1) per app key, MASTER_KEY and device_key(id), updated only while the panel is open.
     pub levels: Mutex<HashMap<String, f32>>,
     /// A problem to show the user once (e.g. spatial sound refused).
     pub notice: Mutex<Option<String>>,
@@ -105,6 +115,8 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
     let mut first_seen: HashMap<String, Instant> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
     let mut master: Option<Master> = None;
+    let mut live_devices: Vec<LiveDevice> = Vec::new();
+    let mut device_rows: Vec<DeviceRow>;
     let mut spatial_state = spatial::state();
     let mut dirty = false;
     let mut last_save = Instant::now();
@@ -131,8 +143,16 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
                     spatial_state = spatial::state();
                     force_scan = true;
                 }
+                Ok(Cmd::SetDefault(id)) => {
+                    if let Err(e) = devices::set_default(&id) {
+                        crate::log(&format!("set default device {id}: {e}"));
+                        *shared.notice.lock().unwrap() = Some(format!("Couldn't switch device. {e}"));
+                    }
+                    force_scan = true;
+                }
+                Ok(Cmd::TestTone(id)) => devices::test_tone(id),
                 Ok(cmd) => {
-                    dirty |= apply(shared, &live, master.as_ref(), cmd);
+                    dirty |= apply(shared, &live, master.as_ref(), &live_devices, cmd);
                     force_scan = true;
                 }
                 Err(RecvTimeoutError::Timeout) => break,
@@ -153,6 +173,7 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
                 spatial_state = spatial::state();
             }
             master = new_master;
+            (device_rows, live_devices) = devices::list(&enumerator);
             let seen = scan(&enumerator, &mut first_seen, &mut names, shared);
             dirty |= reconcile_all(shared, &seen);
             live = seen
@@ -161,7 +182,7 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
                 .collect();
             dirty |= check_rules(shared, &live, &mut rule_wanted);
 
-            let snap = snapshot(shared, &names, &live, master.as_ref(), &spatial_state);
+            let snap = snapshot(shared, &names, &live, master.as_ref(), &spatial_state, &device_rows);
             let changed = {
                 let mut cur = shared.snapshot.lock().unwrap();
                 let changed = *cur != snap;
@@ -174,7 +195,7 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
         }
 
         if visible {
-            update_levels(shared, &live, master.as_ref());
+            update_levels(shared, &live, master.as_ref(), &live_devices);
             if let Some(ctx) = shared.ctx.get() {
                 ctx.request_repaint();
             }
@@ -190,7 +211,7 @@ fn run(shared: &Shared, rx: &Receiver<Cmd>) -> windows::core::Result<()> {
 }
 
 /// Applies a user command. Returns true when the saved config changed.
-fn apply(shared: &Shared, live: &[Live], master: Option<&Master>, cmd: Cmd) -> bool {
+fn apply(shared: &Shared, live: &[Live], master: Option<&Master>, devs: &[LiveDevice], cmd: Cmd) -> bool {
     let ctx = std::ptr::null::<GUID>();
     match cmd {
         Cmd::Volume(key, v) => {
@@ -218,8 +239,20 @@ fn apply(shared: &Shared, live: &[Live], master: Option<&Master>, cmd: Cmd) -> b
             }
             false
         }
+        Cmd::DeviceVolume(id, v) => {
+            for d in devs.iter().filter(|d| d.id == id) {
+                log_err("device volume", unsafe { d.volume.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), ctx) });
+            }
+            false
+        }
+        Cmd::DeviceMute(id, m) => {
+            for d in devs.iter().filter(|d| d.id == id) {
+                log_err("device mute", unsafe { d.volume.SetMute(m, ctx) });
+            }
+            false
+        }
         Cmd::Profile(p) => switch_profile(shared, live, p),
-        Cmd::Spatial(_) | Cmd::Refresh => false,
+        Cmd::Spatial(_) | Cmd::Refresh | Cmd::SetDefault(_) | Cmd::TestTone(_) => false,
     }
 }
 
@@ -291,7 +324,12 @@ fn pick_rule(rules: &[crate::config::Rule], running: &std::collections::HashSet<
     rules.iter().find(|r| running.contains(&r.exe)).map(|r| r.profile)
 }
 
-fn update_levels(shared: &Shared, live: &[Live], master: Option<&Master>) {
+/// Key for a device's level in Shared::levels.
+pub fn device_key(id: &str) -> String {
+    format!("dev:{id}")
+}
+
+fn update_levels(shared: &Shared, live: &[Live], master: Option<&Master>, devs: &[LiveDevice]) {
     let peak = |m: &IAudioMeterInformation| unsafe { m.GetPeakValue() }.unwrap_or(0.0);
     let mut levels: HashMap<String, f32> = HashMap::new();
     for l in live {
@@ -302,6 +340,11 @@ fn update_levels(shared: &Shared, live: &[Live], master: Option<&Master>) {
     }
     if let Some(m) = master.and_then(|m| m.meter.as_ref()) {
         levels.insert(MASTER_KEY.into(), peak(m));
+    }
+    for d in devs {
+        if let Some(m) = &d.meter {
+            levels.insert(device_key(&d.id), peak(m));
+        }
     }
     *shared.levels.lock().unwrap() = levels;
 }
@@ -459,6 +502,7 @@ fn snapshot(
     live: &[Live],
     master: Option<&Master>,
     spatial: &Option<SpatialState>,
+    devices: &[DeviceRow],
 ) -> Snapshot {
     let cfg = shared.config.lock().unwrap();
     let mut apps: Vec<AppRow> = Vec::new();
@@ -475,7 +519,7 @@ fn snapshot(
     let master = master.and_then(|m| unsafe {
         Some((m.volume.GetMasterVolumeLevelScalar().ok()?, m.volume.GetMute().ok()?.as_bool()))
     });
-    Snapshot { master, apps, profile: cfg.profile, spatial: spatial.clone() }
+    Snapshot { master, apps, profile: cfg.profile, spatial: spatial.clone(), devices: devices.to_vec() }
 }
 
 fn stem(file: &str) -> String {

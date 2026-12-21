@@ -79,7 +79,7 @@ mod tests {
     #[ignore]
     fn print_spatial_state() {
         println!("{:?}", super::state());
-        if let Ok(f) = std::env::var("EARSHOT_SET_SPATIAL") {
+        if let Ok(f) = std::env::var("SAM_SET_SPATIAL") {
             println!("set {f:?}: {:?}", super::set(&f));
             println!("{:?}", super::state());
         }

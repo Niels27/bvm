@@ -1,14 +1,26 @@
-param([string]$Out, [string]$PreviewDir, [switch]$Tray)
-# Draws the Earshot slider-stack logo at every icon size and writes a PNG-compressed .ico.
+param([string]$Out, [string]$PreviewDir, [switch]$Tray, [switch]$Switch)
+# Draws the SAM slider-stack logo at every icon size and writes a PNG-compressed .ico.
 # -Tray draws the tray variant: no tile and bars edge to edge, so it is as big as other tray icons.
+# -Switch draws the device-switcher tray icon: two opposing arrows.
 Add-Type -AssemblyName System.Drawing
-$sizes = if ($Tray) { 16, 20, 24, 32, 40, 48 } else { 16, 20, 24, 32, 40, 48, 64, 128, 256 }
+$sizes = if ($Tray -or $Switch) { 16, 20, 24, 32, 40, 48 } else { 16, 20, 24, 32, 40, 48, 64, 128, 256 }
 $pngs = @()
 foreach ($n in $sizes) {
     $bmp = New-Object System.Drawing.Bitmap $n, $n
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
     $k = $n / 96.0
+    if ($Switch) {
+        $w = [math]::Max(14 * $k, 2.2)
+        foreach ($a in @(@(26, 10, 66, [System.Drawing.Color]::FromArgb(63, 169, 245)), @(70, 86, 30, [System.Drawing.Color]::White))) {
+            $y = $a[0] * $k; $from = $a[1] * $k; $to = $a[2] * $k; $dir = [math]::Sign($to - $from)
+            $pen = New-Object System.Drawing.Pen $a[3], $w; $pen.StartCap = 'Round'
+            $g.DrawLine($pen, $from, $y, $to, $y)
+            $head = 21 * $k
+            $pts = [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF ($to + $dir * $head), $y), (New-Object System.Drawing.PointF $to, ($y - $head)), (New-Object System.Drawing.PointF $to, ($y + $head)))
+            $g.FillPolygon((New-Object System.Drawing.SolidBrush $a[3]), $pts)
+        }
+    } else {
     # Small sizes get a full-bleed tile and thicker bars so they stay readable.
     $pad = if ($n -le 24) { 0 } else { 2 * $k }
     $r = 22 * $k; $d = 2 * $r; $x0 = $pad; $x1 = $n - $pad
@@ -31,10 +43,11 @@ foreach ($n in $sizes) {
         $hw = [math]::Max($geo[3] * $k, 1.2); $hh = [math]::Max($geo[4] * $k, $w + 2)
         $g.FillRectangle($white, $hx - $hw / 2, $y - $hh / 2, $hw, $hh)
     }
+    }
     $g.Dispose()
     $ms = New-Object System.IO.MemoryStream
     $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-    if ($PreviewDir) { $bmp.Save((Join-Path $PreviewDir "$(if ($Tray) { "tray" } else { "icon" })_$n.png")) }
+    if ($PreviewDir) { $bmp.Save((Join-Path $PreviewDir "$(if ($Switch) { "switch" } elseif ($Tray) { "tray" } else { "icon" })_$n.png")) }
     $bmp.Dispose()
     $pngs += , @($n, $ms.ToArray())
 }

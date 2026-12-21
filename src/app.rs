@@ -1,6 +1,7 @@
 //! The overlay panel: profile bar, mixer, settings, global shortcut and tray icon.
 
-use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot};
+use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
+use crate::devices::{self, DeviceRow};
 use crate::config::{self, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget};
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::HWND;
 
@@ -30,6 +31,8 @@ const GLIDE: f32 = 0.18;
 thread_local! {
     // Kept here so "Quit" can drop it (removing the icon) before exiting.
     static TRAY: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
+    // The optional second tray icon that switches the output device.
+    static SWITCHER: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
 }
 
 /// What the hotkey and tray callbacks need. They run on the UI thread, outside egui frames.
@@ -103,6 +106,8 @@ pub struct App {
     /// Windows' speaker icon, shown next to the tray-icon setting; loaded the first time settings open.
     classic_icon: Option<Option<TextureHandle>>,
     settings_open: bool,
+    /// Which list the panel shows: app volumes or devices.
+    devices_tab: bool,
     capturing: bool,
     had_focus: bool,
     autostart: bool,
@@ -167,6 +172,7 @@ impl App {
             handles: HashMap::new(),
             classic_icon: None,
             settings_open: debug_pin().as_deref() == Some("settings"),
+            devices_tab: false,
             capturing: false,
             had_focus: false,
             autostart: win::autostart_enabled(),
@@ -182,6 +188,9 @@ impl App {
         if let Err(e) = app.set_hotkey(&saved) {
             app.error = Some(e);
             app.start_visible = true; // the user can't open it otherwise
+        }
+        if overlay.shared.config.lock().unwrap().switcher_tray {
+            set_switcher(&overlay, true);
         }
         build_tray(overlay)?;
         Ok(app)
@@ -292,7 +301,7 @@ impl App {
                 changed = new;
                 self.handles.insert(app.key.clone(), handle);
             });
-            toggled = mute_button(ui, app.muted, &app.name);
+            toggled = mute_button(ui, app.muted, &app.name, false);
         });
         ui.add_space(8.0);
 
@@ -302,6 +311,98 @@ impl App {
         }
         if toggled {
             self.send(if is_master { Cmd::MasterMute(!app.muted) } else { Cmd::Mute(app.key.clone(), !app.muted) });
+        }
+    }
+
+    /// The Devices tab: outputs, then microphones.
+    fn devices(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let favorites = self.overlay.shared.config.lock().unwrap().favorite_devices.clone();
+        for (input, title, empty) in
+            [(false, "Output", "No output devices found."), (true, "Input", "No microphones found.")]
+        {
+            heading(ui, title);
+            ui.add_space(2.0);
+            let list: Vec<&DeviceRow> = snap.devices.iter().filter(|d| d.input == input).collect();
+            if list.is_empty() {
+                ui.label(RichText::new(empty).color(TEXT_DIM));
+            }
+            for d in list {
+                self.device_row(ui, d, favorites.contains(&d.id));
+            }
+            ui.add_space(6.0);
+        }
+    }
+
+    /// One device: default dot, name and value, slider with live level, then star, test, settings and mute.
+    fn device_row(&mut self, ui: &mut egui::Ui, d: &DeviceRow, favorite: bool) {
+        let key = device_key(&d.id);
+        let value = self.shown_value(&key, d.volume);
+        let level = self.levels.get(&key).copied().unwrap_or(0.0);
+        let kind = if d.input { "input" } else { "output" };
+        let mut changed = None;
+        let (mut make_default, mut star, mut test, mut settings, mut toggled) = (false, false, false, false, false);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let dot_tip = if d.default { format!("Default {kind}") } else { format!("Make this the default {kind}") };
+            make_default = default_dot(ui, d.default).on_hover_text(dot_tip).clicked() && !d.default;
+            ui.add_space(4.0);
+            let buttons = if d.input { 3.0 } else { 4.0 };
+            let body_w = ui.available_width() - buttons * 26.0 - (buttons + 1.0) * 4.0;
+            ui.allocate_ui_with_layout(Vec2::new(body_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.horizontal(|ui| {
+                    ui.set_width(body_w);
+                    let pct = format!("{}", (value * 100.0).round() as i32);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(pct).size(12.0).color(TEXT_DIM).monospace());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let color = if d.default { Color32::WHITE } else { TEXT };
+                            ui.add(egui::Label::new(RichText::new(&d.name).size(13.0).color(color)).truncate());
+                        });
+                    });
+                });
+                let (new, handle) = level_slider(ui, &d.name, value, level, d.muted);
+                changed = new;
+                self.handles.insert(key.clone(), handle);
+            });
+            ui.add_space(4.0);
+            let star_tip = if favorite { "Starred: the switcher tray icon cycles through starred outputs" } else { "Star" };
+            star = icon_button(ui, star_tip, |p, c, color| paint_star(p, c, if favorite { ACCENT } else { color }, favorite));
+            if !d.input {
+                test = icon_button(ui, "Play a test sound", paint_play);
+            }
+            settings = icon_button(ui, "Windows settings for this device", |p, c, color| {
+                p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(14.0), color);
+            });
+            toggled = mute_button(ui, d.muted, &d.name, d.input);
+        });
+        ui.add_space(8.0);
+
+        if let Some(v) = changed {
+            self.overrides.insert(key, (v, Instant::now()));
+            self.send(Cmd::DeviceVolume(d.id.clone(), v));
+        }
+        if toggled {
+            self.send(Cmd::DeviceMute(d.id.clone(), !d.muted));
+        }
+        if make_default {
+            self.send(Cmd::SetDefault(d.id.clone()));
+        }
+        if test {
+            self.send(Cmd::TestTone(d.id.clone()));
+        }
+        if settings {
+            let legacy = self.overlay.shared.config.lock().unwrap().legacy_sound_settings;
+            devices::open_settings(&d.id, d.input, legacy);
+        }
+        if star {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            if favorite {
+                cfg.favorite_devices.retain(|f| f != &d.id);
+            } else {
+                cfg.favorite_devices.push(d.id.clone());
+            }
+            config::save(&cfg);
         }
     }
 
@@ -367,6 +468,25 @@ impl App {
         self.rules(ui);
         ui.add_space(gap);
 
+        heading(ui, "Devices");
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            let before = cfg.clone();
+            ui.checkbox(&mut cfg.switcher_tray, "Show a device switcher icon in the tray").on_hover_text(
+                "Left-click it to switch to the next starred output; right-click it to pick any device",
+            );
+            ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel");
+            if *cfg != before {
+                let on = cfg.switcher_tray;
+                config::save(&cfg);
+                drop(cfg);
+                if on != before.switcher_tray {
+                    set_switcher(&self.overlay, on);
+                }
+            }
+        }
+        ui.add_space(gap);
+
         heading(ui, "General");
         if ui.checkbox(&mut self.autostart, "Start with Windows").changed()
             && let Err(e) = win::set_autostart(self.autostart)
@@ -416,13 +536,13 @@ impl App {
 
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
-            let label = if cfg.close_to_tray { "Closing minimizes to tray" } else { "Closing quits Earshot" };
+            let label = if cfg.close_to_tray { "Closing minimizes to tray" } else { "Closing quits SAM" };
             if ui.checkbox(&mut cfg.close_to_tray, label).changed() {
                 config::save(&cfg);
             }
         }
         ui.add_space(gap);
-        if ui.button("Quit Earshot").clicked() {
+        if ui.button("Quit SAM").clicked() {
             quit(&self.overlay.shared);
         }
     }
@@ -597,17 +717,20 @@ impl eframe::App for App {
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_width(WIDTH - 32.0);
             ui.horizontal(|ui| {
-                ui.set_height(26.0);
+                ui.set_height(28.0);
                 if self.settings_open {
                     ui.label(RichText::new("Settings").size(15.0).color(TEXT));
-                } else if hide_profiles {
-                    ui.label(RichText::new("Volume").size(15.0).color(TEXT));
-                } else if let Some(p) = profile_bar(ui, snap.profile, ui.available_width() - 76.0) {
-                    self.send(Cmd::Profile(p));
+                } else {
+                    if tab_button(ui, "Volume", !self.devices_tab).clicked() {
+                        self.devices_tab = false;
+                    }
+                    if tab_button(ui, "Devices", self.devices_tab).clicked() {
+                        self.devices_tab = true;
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit Earshot" };
+                    let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit SAM" };
                     if ui.add(header_button("×", 18.0)).on_hover_text(close_tip).clicked() {
                         self.close();
                     }
@@ -618,13 +741,25 @@ impl eframe::App for App {
                     }
                 });
             });
+            if !self.settings_open && !self.devices_tab && !hide_profiles {
+                ui.add_space(8.0);
+                if let Some(p) = profile_bar(ui, snap.profile, ui.available_width()) {
+                    self.send(Cmd::Profile(p));
+                }
+            }
             ui.add_space(10.0);
             if let Some(e) = &self.error {
                 ui.colored_label(DANGER, e);
                 ui.add_space(6.0);
             }
             let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-                if self.settings_open { self.settings(ui, &snap) } else { self.mixer(ui, &snap) }
+                if self.settings_open {
+                    self.settings(ui, &snap)
+                } else if self.devices_tab {
+                    self.devices(ui, &snap)
+                } else {
+                    self.mixer(ui, &snap)
+                }
             });
             let above_body = out.inner_rect.top() - ui.min_rect().top();
             self.wanted_height = above_body + out.content_size.y.min(MAX_BODY_HEIGHT);
@@ -645,10 +780,10 @@ impl eframe::App for App {
     }
 }
 
-/// Debug builds only: EARSHOT_DEBUG_PIN keeps the panel open when it loses focus (for screenshots);
+/// Debug builds only: SAM_DEBUG_PIN keeps the panel open when it loses focus (for screenshots);
 /// the value "settings" also opens it on the settings page.
 fn debug_pin() -> Option<String> {
-    if cfg!(debug_assertions) { std::env::var("EARSHOT_DEBUG_PIN").ok() } else { None }
+    if cfg!(debug_assertions) { std::env::var("SAM_DEBUG_PIN").ok() } else { None }
 }
 
 // ---- Widgets ----
@@ -720,18 +855,105 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
     (new, handle.center())
 }
 
-/// Speaker icon button. Returns true when clicked.
-fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str) -> bool {
+/// Speaker (or microphone) mute button. Returns true when clicked.
+fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str, mic: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() || resp.has_focus() {
         p.circle_filled(rect.center(), 13.0, Color32::from_gray(48));
     }
     let color = if muted { DANGER } else if resp.hovered() { TEXT } else { TEXT_DIM };
-    paint_speaker(p, rect.center(), color, muted);
+    if mic { paint_mic(p, rect.center(), color, muted) } else { paint_speaker(p, rect.center(), color, muted) }
     let tip = if muted { "Unmute" } else { "Mute" };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{tip} {name}")));
     resp.on_hover_text(tip).clicked()
+}
+
+/// Small round icon button with a hover circle. Returns true when clicked.
+fn icon_button(ui: &mut egui::Ui, tip: &str, paint: impl FnOnce(&egui::Painter, Pos2, Color32)) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() || resp.has_focus() {
+        p.circle_filled(rect.center(), 13.0, Color32::from_gray(48));
+    }
+    paint(p, rect.center(), if resp.hovered() { TEXT } else { TEXT_DIM });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    resp.on_hover_text(tip).clicked()
+}
+
+/// The dot left of a device: filled when it is Windows' default, click to make it so.
+fn default_dot(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(18.0, 26.0), Sense::click());
+    let p = ui.painter();
+    let c = rect.center();
+    if on {
+        p.circle_filled(c, 5.5, ACCENT);
+    } else {
+        let color = if resp.hovered() { TEXT } else { Color32::from_gray(90) };
+        p.circle_stroke(c, 5.0, Stroke::new(1.5, color));
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, "Default device"));
+    resp
+}
+
+/// Text tab in the header; the active one is bright with an accent underline.
+fn tab_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
+    let font = egui::FontId::proportional(15.0);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, TEXT);
+    let size = galley.size() + Vec2::new(12.0, 10.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let color = if active { Color32::WHITE } else if resp.hovered() { TEXT } else { TEXT_DIM };
+    if resp.hovered() && !active {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_gray(40));
+    }
+    ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0 - Vec2::new(0.0, 1.0), galley, color);
+    if active {
+        let line = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.bottom() - 2.0), Pos2::new(rect.right() - 6.0, rect.bottom()));
+        ui.painter().rect_filled(line, CornerRadius::same(1), ACCENT);
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, text));
+    resp
+}
+
+fn paint_star(p: &egui::Painter, c: Pos2, color: Color32, filled: bool) {
+    let pts: Vec<Pos2> = (0..10)
+        .map(|i| {
+            let r = if i % 2 == 0 { 7.0 } else { 3.0 };
+            let a = std::f32::consts::PI * (i as f32 / 5.0) - std::f32::consts::FRAC_PI_2;
+            Pos2::new(c.x + r * a.cos(), c.y + 0.5 + r * a.sin())
+        })
+        .collect();
+    if filled {
+        // A star is concave; fill it as a fan of triangles around the centre.
+        for i in 0..10 {
+            let tri = vec![c + Vec2::new(0.0, 0.5), pts[i], pts[(i + 1) % 10]];
+            p.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+        }
+    } else {
+        p.add(egui::Shape::closed_line(pts, Stroke::new(1.4, color)));
+    }
+}
+
+fn paint_play(p: &egui::Painter, c: Pos2, color: Color32) {
+    let tri = vec![Pos2::new(c.x - 3.5, c.y - 5.5), Pos2::new(c.x + 5.5, c.y), Pos2::new(c.x - 3.5, c.y + 5.5)];
+    p.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+}
+
+fn paint_mic(p: &egui::Painter, c: Pos2, color: Color32, muted: bool) {
+    let s = Stroke::new(1.6, color);
+    let capsule = Rect::from_center_size(Pos2::new(c.x, c.y - 2.5), Vec2::new(5.5, 10.0));
+    p.rect_filled(capsule, CornerRadius::same(3), color);
+    let arc: Vec<Pos2> = (0..=8)
+        .map(|i| {
+            let a = std::f32::consts::PI * i as f32 / 8.0;
+            Pos2::new(c.x + 5.5 * a.cos(), c.y + 0.5 + 4.5 * a.sin())
+        })
+        .collect();
+    p.add(egui::Shape::line(arc, s));
+    p.line_segment([Pos2::new(c.x, c.y + 5.0), Pos2::new(c.x, c.y + 7.5)], s);
+    if muted {
+        p.line_segment([Pos2::new(c.x - 7.0, c.y - 7.0), Pos2::new(c.x + 7.0, c.y + 7.0)], Stroke::new(1.8, color));
+    }
 }
 
 fn paint_speaker(p: &egui::Painter, c: Pos2, color: Color32, muted: bool) {
@@ -841,7 +1063,8 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
     let quit_item = MenuItem::new("Quit", true, None);
     let menu = Menu::with_items(&[&open, &settings, &quit_item])?;
     let tray = TrayIconBuilder::new()
-        .with_tooltip("Earshot")
+        .with_id(MAIN_TRAY)
+        .with_tooltip("SAM")
         .with_icon(tray_icon(overlay.shared.config.lock().unwrap().classic_tray_icon).ok_or("no tray icon available")?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -849,14 +1072,19 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
     TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
     let ov = overlay.clone();
-    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-            ov.toggle(false);
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| match e {
+        TrayIconEvent::Click { id, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
+            if id.as_ref() == SWITCHER_TRAY { cycle_output(&ov) } else { ov.toggle(false) }
         }
+        // Rebuild the device menu as the mouse arrives, so a right-click always shows the current devices.
+        TrayIconEvent::Enter { id, .. } if id.as_ref() == SWITCHER_TRAY => refresh_switcher(&ov.shared),
+        _ => {}
     }));
     let (open_id, settings_id, quit_id) = (open.id().clone(), settings.id().clone(), quit_item.id().clone());
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
-        if e.id == open_id {
+        if let Some(device) = e.id.as_ref().strip_prefix(DEVICE_ITEM) {
+            let _ = overlay.tx.send(Cmd::SetDefault(device.to_string()));
+        } else if e.id == open_id {
             overlay.show(false);
         } else if e.id == settings_id {
             overlay.open_settings.store(true, Ordering::Relaxed);
@@ -871,7 +1099,91 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
 fn quit(shared: &Shared) -> ! {
     config::save(&shared.config.lock().unwrap());
     TRAY.with(|t| t.borrow_mut().take());
+    SWITCHER.with(|t| t.borrow_mut().take());
     std::process::exit(0);
+}
+
+const MAIN_TRAY: &str = "sam";
+const SWITCHER_TRAY: &str = "sam-switcher";
+/// Menu item ids for devices are this prefix plus the endpoint id.
+const DEVICE_ITEM: &str = "device|";
+
+/// Shows or removes the device-switcher tray icon.
+fn set_switcher(overlay: &Overlay, on: bool) {
+    SWITCHER.with(|t| {
+        let mut t = t.borrow_mut();
+        if !on {
+            t.take();
+            return;
+        }
+        if t.is_some() {
+            return;
+        }
+        let size = win::small_icon_size() as u32;
+        let built = Icon::from_resource(3, Some((size, size))).map_err(|e| e.to_string()).and_then(|icon| {
+            TrayIconBuilder::new()
+                .with_id(SWITCHER_TRAY)
+                .with_icon(icon)
+                .with_tooltip(switcher_tooltip(&overlay.shared))
+                .with_menu(Box::new(device_menu(&overlay.shared)))
+                .with_menu_on_left_click(false)
+                .build()
+                .map_err(|e| e.to_string())
+        });
+        match built {
+            Ok(tray) => *t = Some(tray),
+            Err(e) => crate::log(&format!("device switcher tray icon: {e}")),
+        }
+    });
+}
+
+fn switcher_tooltip(shared: &Shared) -> String {
+    let snap = shared.snapshot.lock().unwrap();
+    match snap.devices.iter().find(|d| d.default && !d.input) {
+        Some(d) => format!("SAM: {}", d.name),
+        None => "SAM device switcher".into(),
+    }
+}
+
+/// Outputs then inputs, the defaults ticked; clicking one makes it the default.
+fn device_menu(shared: &Shared) -> Menu {
+    let menu = Menu::new();
+    let devices = shared.snapshot.lock().unwrap().devices.clone();
+    for (input, title) in [(false, "Output"), (true, "Input")] {
+        if input {
+            let _ = menu.append(&PredefinedMenuItem::separator());
+        }
+        let _ = menu.append(&MenuItem::new(title, false, None));
+        for d in devices.iter().filter(|d| d.input == input) {
+            let item = CheckMenuItem::with_id(format!("{DEVICE_ITEM}{}", d.id), &d.name, true, d.default, None);
+            let _ = menu.append(&item);
+        }
+    }
+    menu
+}
+
+fn refresh_switcher(shared: &Shared) {
+    SWITCHER.with(|t| {
+        if let Some(tray) = t.borrow().as_ref() {
+            tray.set_menu(Some(Box::new(device_menu(shared))));
+            let _ = tray.set_tooltip(Some(switcher_tooltip(shared)));
+        }
+    });
+}
+
+/// Left-click on the switcher icon: next starred output (or next output of all).
+fn cycle_output(overlay: &Overlay) {
+    let favorites = overlay.shared.config.lock().unwrap().favorite_devices.clone();
+    let devices = overlay.shared.snapshot.lock().unwrap().devices.clone();
+    if let Some(next) = devices::next_output(&devices, &favorites) {
+        let name = devices.iter().find(|d| d.id == next).map(|d| d.name.clone()).unwrap_or_default();
+        let _ = overlay.tx.send(Cmd::SetDefault(next));
+        SWITCHER.with(|t| {
+            if let Some(tray) = t.borrow().as_ref() {
+                let _ = tray.set_tooltip(Some(format!("SAM: {name}")));
+            }
+        });
+    }
 }
 
 /// "ctrl+alt+V" -> "Ctrl + Alt + V"
@@ -911,7 +1223,7 @@ fn style(ctx: &egui::Context) {
     });
 }
 
-/// The tray icon: the Earshot logo embedded in the exe, or the speaker Windows uses for its own volume icon.
+/// The tray icon: the SAM logo embedded in the exe, or the speaker Windows uses for its own volume icon.
 fn tray_icon(classic: bool) -> Option<Icon> {
     let size = win::small_icon_size();
     let classic = classic.then(|| win::classic_volume_icon(size)).flatten().map(|h| Icon::from_handle(h.0 as isize));

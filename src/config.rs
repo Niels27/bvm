@@ -1,4 +1,4 @@
-//! Settings, profiles and saved per-app volumes, stored as JSON in %APPDATA%\Earshot.
+//! Settings, profiles and saved per-app volumes, stored as JSON in %APPDATA%\SAM.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -51,10 +51,16 @@ pub struct Config {
     pub move_cursor: bool,
     pub snap_to: SnapTarget,
     pub hide_profiles: bool,
-    /// Show the Windows speaker icon in the tray instead of the Earshot logo.
+    /// Show the Windows speaker icon in the tray instead of the SAM logo.
     pub classic_tray_icon: bool,
-    /// The X button and Alt+F4 hide the panel to the tray; off means they quit Earshot.
+    /// The X button and Alt+F4 hide the panel to the tray; off means they quit SAM.
     pub close_to_tray: bool,
+    /// Endpoint ids of starred devices; the switcher tray icon cycles through these outputs.
+    pub favorite_devices: Vec<String>,
+    /// Show a second tray icon that switches the output device.
+    pub switcher_tray: bool,
+    /// Device cogwheels open the classic Sound control panel instead of the Settings app.
+    pub legacy_sound_settings: bool,
     /// Index into `profiles` of the active profile.
     pub profile: usize,
     pub profiles: Vec<Volumes>,
@@ -76,6 +82,9 @@ impl Default for Config {
             hide_profiles: false,
             classic_tray_icon: false,
             close_to_tray: true,
+            favorite_devices: Vec::new(),
+            switcher_tray: false,
+            legacy_sound_settings: false,
             profile: 0,
             profiles: vec![Volumes::new(); PROFILES],
             rules: Vec::new(),
@@ -112,7 +121,21 @@ impl Config {
 
 pub fn dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("Earshot")
+    base.join("SAM")
+}
+
+/// SAM used to be called Earshot: carry its settings and saved volumes over once. The old folder is left alone.
+pub fn migrate_from_earshot() {
+    let new = path();
+    let Some(base) = dir().parent().map(|p| p.join("Earshot").join("config.json")) else { return };
+    if new.exists() || !base.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir());
+    match std::fs::copy(&base, &new) {
+        Ok(_) => crate::log("copied settings from Earshot"),
+        Err(e) => crate::log(&format!("copying Earshot settings: {e}")),
+    }
 }
 
 fn path() -> PathBuf {

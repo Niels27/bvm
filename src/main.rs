@@ -4,6 +4,7 @@
 mod app;
 mod audio;
 mod config;
+mod devices;
 mod spatial;
 mod win;
 
@@ -11,9 +12,9 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Appends a line to %APPDATA%\Earshot\earshot.log (trimmed when it passes 256 KB).
+/// Appends a line to %APPDATA%\SAM\sam.log (trimmed when it passes 256 KB).
 pub fn log(msg: &str) {
-    let path = config::dir().join("earshot.log");
+    let path = config::dir().join("sam.log");
     let _ = std::fs::create_dir_all(config::dir());
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
         let _ = std::fs::remove_file(&path);
@@ -31,6 +32,8 @@ fn main() {
         return; // shortcut: a second launch just exits; it could signal the running one to open instead.
     }
     let start_visible = !std::env::args().any(|a| a == "--hidden");
+    config::migrate_from_earshot();
+    win::migrate_autostart();
 
     let shared = Arc::new(audio::Shared {
         config: Mutex::new(config::load()),
@@ -46,7 +49,7 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Earshot")
+            .with_title("SAM")
             .with_decorations(false)
             .with_taskbar(false)
             .with_always_on_top()
@@ -59,7 +62,7 @@ fn main() {
     };
     let app_shared = shared.clone();
     let result = eframe::run_native(
-        "Earshot",
+        "SAM",
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, app_shared, tx, start_visible)?))),
     );
