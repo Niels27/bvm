@@ -19,12 +19,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use windows::Win32::Foundation::HWND;
 
 pub const WIDTH: f32 = 418.0;
-/// Space kept free on the right of the body for the scroll bar; app rows keep a bit more.
-const SCROLL_GUTTER: f32 = 12.0;
-const SCROLL_GUTTER_APPS: f32 = 22.0;
-/// Gap between a device's mute button and its other icons, and the width of all five with it.
-const MUTE_GAP: f32 = 8.0;
-const DEVICE_ICONS: f32 = 5.0 * ICON + 5.0 * 2.0 + MUTE_GAP;
+/// Width of a device row's four icons.
+const DEVICE_ICONS: f32 = 4.0 * ICON + 3.0 * 2.0;
 /// Size of the small round icon buttons in device rows.
 const ICON: f32 = 22.0;
 const BG: Color32 = Color32::from_rgb(28, 28, 32);
@@ -291,39 +287,36 @@ impl App {
         };
         if snap.apps.iter().any(|a| hidden_apps.contains(&a.key)) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.checkbox(&mut show_hidden, RichText::new("Show hidden").size(12.0).color(TEXT_DIM)).changed() {
+                if text_link(ui, if show_hidden { "Hide hidden" } else { "Show hidden" }).clicked() {
+                    show_hidden = !show_hidden;
                     let mut cfg = self.overlay.shared.config.lock().unwrap();
                     cfg.show_hidden = show_hidden;
                     config::save(&cfg);
                 }
             });
         }
-        // These rows end further left than the device rows, clear of the scroll bar.
-        ui.scope(|ui| {
-            ui.set_max_width(ui.available_width() - (SCROLL_GUTTER_APPS - SCROLL_GUTTER));
-            if let Some((v, m)) = snap.master {
-                let row = AppRow { key: MASTER_KEY.into(), name: "Master volume".into(), volume: v, muted: m };
-                self.row(ui, &row, None, false);
-                ui.add_space(2.0);
-                ui.separator();
-                ui.add_space(6.0);
+        if let Some((v, m)) = snap.master {
+            let row = AppRow { key: MASTER_KEY.into(), name: "Master volume".into(), volume: v, muted: m };
+            self.row(ui, &row, None, false);
+            ui.add_space(2.0);
+            ui.separator();
+            ui.add_space(6.0);
+        }
+        if snap.apps.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("No apps are using audio right now.").color(TEXT_DIM));
+            ui.add_space(6.0);
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        for app in &snap.apps {
+            let hidden = hidden_apps.contains(&app.key);
+            if hidden && !show_hidden {
+                continue;
             }
-            if snap.apps.is_empty() {
-                ui.add_space(6.0);
-                ui.label(RichText::new("No apps are using audio right now.").color(TEXT_DIM));
-                ui.add_space(6.0);
-                return;
-            }
-            let ctx = ui.ctx().clone();
-            for app in &snap.apps {
-                let hidden = hidden_apps.contains(&app.key);
-                if hidden && !show_hidden {
-                    continue;
-                }
-                let icon = self.texture(&ctx, &app.key);
-                self.row(ui, app, icon.as_ref(), hidden);
-            }
-        });
+            let icon = self.texture(&ctx, &app.key);
+            self.row(ui, app, icon.as_ref(), hidden);
+        }
     }
 
     /// One app: icon, name and value, slim slider with live level, mute button.
@@ -412,10 +405,9 @@ impl App {
                 heading(ui, title);
                 if !input {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut on = show_disabled;
-                        if ui.checkbox(&mut on, RichText::new("Show disabled").size(12.0).color(TEXT_DIM)).changed() {
+                        if text_link(ui, if show_disabled { "Hide disabled" } else { "Show disabled" }).clicked() {
                             let mut cfg = self.overlay.shared.config.lock().unwrap();
-                            cfg.show_disabled = on;
+                            cfg.show_disabled = !show_disabled;
                             config::save(&cfg);
                         }
                     });
@@ -435,8 +427,8 @@ impl App {
         }
     }
 
-    /// One device: default dot, name and value, slider with live level, then star, test,
-    /// spatial sound or enhancements, Windows settings and mute. Right-click to enable or disable.
+    /// One device: default dot, name (with the star on outputs) and value, slider with live level, then
+    /// mute, test, spatial sound or enhancements, and Windows settings. Right-click to enable or disable.
     fn device_row(&mut self, ui: &mut egui::Ui, d: &DeviceRow, favorite: bool, testing: bool, show_disabled: bool) {
         let key = device_key(&d.id);
         let value = self.shown_value(&key, d.volume);
@@ -446,6 +438,7 @@ impl App {
         let (mut star, mut settings) = (false, false);
         // Screen y of the slider's centre, measured once it is laid out.
         let mut slider_y = 0.0;
+        let hovered = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0)));
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let dot_tip = if d.default { format!("Default {kind}") } else { format!("Make this the default {kind}") };
@@ -453,7 +446,7 @@ impl App {
                 actions.push(Cmd::SetDefault(d.id.clone()));
             }
             ui.add_space(4.0);
-            let body_w = ui.available_width() - DEVICE_ICONS - 8.0;
+            let body_w = ui.available_width() - DEVICE_ICONS - 6.0;
             ui.allocate_ui_with_layout(Vec2::new(body_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.horizontal(|ui| {
@@ -463,7 +456,15 @@ impl App {
                         ui.label(RichText::new(pct).size(12.0).color(TEXT_DIM).monospace());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let color = if !d.enabled { TEXT_DIM } else if d.default { Color32::WHITE } else { TEXT };
-                            ui.add(egui::Label::new(RichText::new(&d.name).size(13.0).color(color)).truncate());
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let can_star = !d.input && d.enabled;
+                            ui.scope(|ui| {
+                                ui.set_max_width(ui.available_width() - if can_star { 26.0 } else { 0.0 });
+                                ui.add(egui::Label::new(RichText::new(&d.name).size(13.0).color(color)).truncate());
+                            });
+                            if can_star {
+                                star = star_button(ui, favorite, hovered);
+                            }
                         });
                     });
                 });
@@ -479,7 +480,7 @@ impl App {
             });
             ui.add_space(4.0);
             if !d.enabled {
-                // Same width as the five icons, so names stay aligned with enabled rows.
+                // Same width as the icons, so names stay aligned with enabled rows.
                 let enable = egui::Button::new(RichText::new("Enable").size(12.0)).min_size(Vec2::new(DEVICE_ICONS, ICON));
                 if ui.add(enable).on_hover_text(format!("Enable this {kind} in Windows")).clicked() {
                     actions.push(Cmd::SetEnabled(d.id.clone(), true));
@@ -487,7 +488,8 @@ impl App {
                 return;
             }
             // Icons sit on the slider's line, not centred between the name and the slider.
-            ui.allocate_ui_with_layout(Vec2::new(DEVICE_ICONS, 38.0), egui::Layout::top_down(egui::Align::Max), |ui| {
+            // Align::Min matters: a Max-aligned column would lay the icons out right to left.
+            ui.allocate_ui_with_layout(Vec2::new(DEVICE_ICONS, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // With disabled devices shown, enabled ones can be disabled again from here, on the name's line.
                 if show_disabled && disable_link(ui).on_hover_text(format!("Disable this {kind} in Windows")).clicked() {
@@ -496,37 +498,26 @@ impl App {
                 ui.add_space((slider_y - ICON / 2.0 - ui.cursor().top()).max(0.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                            // Mute belongs to the slider, so it comes first, set apart from the rest.
-                            if mute_button(ui, d.muted, &d.name, d.input, ICON) {
-                                actions.push(Cmd::DeviceMute(d.id.clone(), !d.muted));
-                            }
-                            ui.add_space(MUTE_GAP);
-                            // Only outputs can be starred; microphones keep the slot empty so rows line up.
-                            if d.input {
-                                ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
-                            } else {
-                                let star_tip = if favorite { "Starred for the switcher tray icon" } else { "Star" };
-                                star = icon_button(ui, star_tip, |p, c, color| {
-                                    paint_star(p, c, if favorite { ACCENT } else { color }, favorite)
-                                })
-                                .clicked();
-                            }
-                            if d.input {
-                                let tip = if testing { "Stop the mic test" } else { "Test: speak and watch the bar" };
-                                if icon_button(ui, tip, |p, c, color| paint_mic_test(p, c, if testing { ACCENT } else { color })).clicked() {
-                                    actions.push(Cmd::MicTest((!testing).then(|| d.id.clone())));
-                                }
-                                self.effects_button(ui, d, &mut actions);
-                            } else {
-                                if icon_button(ui, "Play a test sound", paint_play).clicked() {
-                                    actions.push(Cmd::TestTone(d.id.clone()));
-                                }
-                                self.spatial_button(ui, d, &mut actions);
-                            }
-                            settings = icon_button(ui, "Windows settings for this device", |p, c, color| {
-                                p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
-                            })
-                            .clicked();
+                    if mute_button(ui, d.muted, &d.name, d.input, ICON) {
+                        actions.push(Cmd::DeviceMute(d.id.clone(), !d.muted));
+                    }
+                    if d.input {
+                        let tip = if testing { "Stop the mic test" } else { "Test: speak and watch the bar" };
+                        let paint = |p: &egui::Painter, c, color| paint_mic_test(p, c, if testing { ACCENT } else { color });
+                        if icon_button(ui, tip, paint).clicked() {
+                            actions.push(Cmd::MicTest((!testing).then(|| d.id.clone())));
+                        }
+                        self.effects_button(ui, d, &mut actions);
+                    } else {
+                        if icon_button(ui, "Play a test sound", paint_play).clicked() {
+                            actions.push(Cmd::TestTone(d.id.clone()));
+                        }
+                        self.spatial_button(ui, d, &mut actions);
+                    }
+                    settings = icon_button(ui, "Windows settings for this device", |p, c, color| {
+                        p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
+                    })
+                    .clicked();
                 });
             });
         });
@@ -928,47 +919,52 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.overlay.shared.snapshot.lock().unwrap().clone();
         let hide_profiles = self.overlay.shared.config.lock().unwrap().hide_profiles;
-        let margin = egui::Margin { left: 16, right: 16, top: 14, bottom: 8 };
+        // The narrow right margin lets the list's scroll bar sit near the window edge.
+        let margin = egui::Margin { left: 16, right: 3, top: 14, bottom: 8 };
         self.handles.clear();
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-            ui.set_width(WIDTH - 32.0);
-            // The header's empty space moves the window. Registered before the tabs and buttons so they still get their clicks.
-            let header = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
-            if ui.interact(header, ui.scope_id().with("drag"), Sense::drag()).drag_started() {
-                self.overlay.moved.store(true, Ordering::Relaxed);
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-            ui.horizontal(|ui| {
-                ui.set_height(28.0);
-                if self.settings_open {
-                    ui.label(RichText::new("Settings").size(15.0).color(TEXT));
-                } else {
-                    if tab_button(ui, "Volume", !self.devices_tab).clicked() {
-                        self.devices_tab = false;
-                    }
-                    if tab_button(ui, "Devices", self.devices_tab).clicked() {
-                        self.devices_tab = true;
-                    }
+            ui.set_width(WIDTH - 19.0);
+            // Everything above the list keeps the normal 16px right margin.
+            ui.scope(|ui| {
+                ui.set_max_width(WIDTH - 32.0);
+                // The header's empty space moves the window. Registered before the tabs and buttons so they still get their clicks.
+                let header = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
+                if ui.interact(header, ui.scope_id().with("drag"), Sense::drag()).drag_started() {
+                    self.overlay.moved.store(true, Ordering::Relaxed);
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit SAM" };
-                    if close_button(ui).on_hover_text(close_tip).clicked() {
-                        self.close();
+                ui.horizontal(|ui| {
+                    ui.set_height(28.0);
+                    if self.settings_open {
+                        ui.label(RichText::new("Settings").size(15.0).color(TEXT));
+                    } else {
+                        if tab_button(ui, "Volume", !self.devices_tab).clicked() {
+                            self.devices_tab = false;
+                        }
+                        if tab_button(ui, "Devices", self.devices_tab).clicked() {
+                            self.devices_tab = true;
+                        }
                     }
-                    let (icon, tip) = if self.settings_open { ("Go back", "Back to the panel") } else { ("⚙", "Settings") };
-                    if ui.add(header_button(icon, 15.0)).on_hover_text(tip).clicked() {
-                        self.cancel_capture();
-                        self.settings_open = !self.settings_open;
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let close_tip = if self.overlay.shared.config.lock().unwrap().close_to_tray { "Close to tray" } else { "Quit SAM" };
+                        if close_button(ui).on_hover_text(close_tip).clicked() {
+                            self.close();
+                        }
+                        let (icon, tip) = if self.settings_open { ("Go back", "Back to the panel") } else { ("⚙", "Settings") };
+                        if ui.add(header_button(icon, 15.0)).on_hover_text(tip).clicked() {
+                            self.cancel_capture();
+                            self.settings_open = !self.settings_open;
+                        }
+                    });
                 });
-            });
-            if !self.settings_open && !self.devices_tab && !hide_profiles {
-                ui.add_space(8.0);
-                if let Some(p) = profile_bar(ui, snap.profile, ui.available_width()) {
-                    self.send(Cmd::Profile(p));
+                if !self.settings_open && !self.devices_tab && !hide_profiles {
+                    ui.add_space(8.0);
+                    if let Some(p) = profile_bar(ui, snap.profile, ui.available_width()) {
+                        self.send(Cmd::Profile(p));
+                    }
                 }
-            }
+            });
             // The "Show hidden" line takes part of this gap, so the list moves down only a little for it.
             let hidden_line = !self.settings_open && !self.devices_tab && {
                 let cfg = self.overlay.shared.config.lock().unwrap();
@@ -976,12 +972,13 @@ impl eframe::App for App {
             };
             ui.add_space(if hidden_line { 6.0 } else { 15.0 });
             if let Some(e) = &self.error {
+                ui.set_max_width(WIDTH - 32.0);
                 ui.colored_label(DANGER, e);
                 ui.add_space(6.0);
             }
             let out = egui::ScrollArea::vertical().max_height(MAX_BODY_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-                // The scroll bar floats over the content; keep the right-hand buttons clear of it.
-                ui.set_max_width(ui.available_width() - SCROLL_GUTTER);
+                // The scroll bar floats in this strip, right of the content.
+                ui.set_max_width(WIDTH - 32.0);
                 if self.settings_open {
                     self.settings(ui)
                 } else if self.devices_tab {
@@ -1484,6 +1481,32 @@ fn hide_button(ui: &mut egui::Ui, row_hovered: bool) -> bool {
         p.circle_filled(c, 2.0, color);
     }
     resp.on_hover_text("Hide").on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// A small clickable label: accent coloured, on a soft pill with a hand cursor while hovered.
+fn text_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(text.into(), egui::FontId::proportional(12.0), ACCENT);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(14.0, 4.0), Sense::click());
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), ACCENT.gamma_multiply(0.22));
+    }
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ACCENT);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Star after an output's name. Filled while starred; otherwise an outline drawn when the row is
+/// hovered or the button has keyboard focus. Always takes its space, so the name doesn't jump.
+fn star_button(ui: &mut egui::Ui, favorite: bool, row_hovered: bool) -> bool {
+    let tip = if favorite { "Starred for the switcher tray icon" } else { "Star" };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    if favorite {
+        paint_star(ui.painter(), rect.center(), ACCENT, true);
+    } else if row_hovered || resp.has_focus() {
+        paint_star(ui.painter(), rect.center(), if resp.hovered() { Color32::WHITE } else { TEXT_DIM }, false);
+    }
+    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// Red "Disable" text centred over a device's icons, on a soft red pill while hovered.

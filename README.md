@@ -12,16 +12,16 @@ Unlike the Windows mixer and EarTrumpet, SAM remembers each app's volume itself 
 - Esc, the X button, or clicking anywhere outside the panel closes it. Opening a device's Windows settings is the exception: the panel stays open until you come back to it.
 - Drag the empty part of the header to move the panel. It opens in its usual spot again next time.
 - The list updates by itself while the panel is open, and so does the list of devices. An app appears the first time it plays sound and then stays listed for as long as it's running, even while it's silent (Teams drops its sound session between calls). Apps built on WebView2, such as the new Teams and Outlook, are listed under their own name.
-- Point at an app and click the eye after its name to hide it. Tick "Show hidden" at the top of the list to see hidden apps in their usual places, with Unhide on each. Hidden apps still get their saved volume.
+- Point at an app and click the eye after its name to hide it. Click "Show hidden" at the top of the list to see hidden apps in their usual places, with Unhide on each. Hidden apps still get their saved volume.
 - The tray icon opens the panel on left-click. Right-click it for Settings and Quit.
 
 ## Devices
 
-The Devices tab lists outputs first, then microphones. Tick "Show disabled" to also list devices that are disabled in Windows; click Enable on one to turn it back on, or Disable above the icons of an enabled one to turn it off. Right-clicking a device does the same. Each row has:
+The Devices tab lists outputs first, then microphones. Click "Show disabled" to also list devices that are disabled in Windows; click Enable on one to turn it back on, or Disable above the icons of an enabled one to turn it off. Right-clicking a device does the same. Each row has:
 
 - a dot on the left, filled for the current default device. Click an empty dot to make that device the default for everything (apps, games, and calls).
 - the device's own volume slider with a live level, and a mute button.
-- a star (outputs only). The device switcher tray icon can cycle through starred outputs.
+- a star after the name (outputs only; it appears when you point at the row). The device switcher tray icon can cycle through starred outputs.
 - a test button. On an output it plays a short chime on that device, even if it isn't the default. On a microphone it opens the mic until you click it again or close the panel, so its bar shows what it picks up. Nothing is recorded.
 - on an output, a spatial sound button (a dot with sound waves). It is blue when spatial sound is on; click it to pick Off, Windows Sonic, or a Dolby or DTS format the device supports.
 - on a microphone, an enhancements button (a waveform) for effects such as Voice clarity that the driver lets apps switch on or off. It is dimmed when the microphone offers none.
