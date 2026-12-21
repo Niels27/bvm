@@ -12,7 +12,7 @@ Unlike the Windows mixer and EarTrumpet, SAM remembers each app's volume itself 
 - Esc, the X button, or clicking anywhere outside the panel closes it. Opening a device's Windows settings is the exception: the panel stays open until you come back to it.
 - Drag the empty part of the header to move the panel. It opens in its usual spot again next time.
 - The list updates by itself while the panel is open, and so does the list of devices. An app appears the first time it plays sound and then stays listed for as long as it's running, even while it's silent (Teams drops its sound session between calls). Apps built on WebView2, such as the new Teams and Outlook, are listed under their own name.
-- Point at an app and click the eye after its name to hide it. "Show hidden" at the bottom of the list brings hidden apps into view, with Unhide on each. Hidden apps still get their saved volume.
+- Point at an app and click the eye after its name to hide it. Tick "Show hidden" at the top of the list to see hidden apps in their usual places, with Unhide on each. Hidden apps still get their saved volume.
 - The tray icon opens the panel on left-click. Right-click it for Settings and Quit.
 
 ## Devices

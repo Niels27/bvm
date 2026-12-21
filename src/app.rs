@@ -19,8 +19,12 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use windows::Win32::Foundation::HWND;
 
 pub const WIDTH: f32 = 418.0;
-/// Space kept free on the right of the list for the scroll bar.
-const SCROLL_GUTTER: f32 = 22.0;
+/// Space kept free on the right of the body for the scroll bar; app rows keep a bit more.
+const SCROLL_GUTTER: f32 = 12.0;
+const SCROLL_GUTTER_APPS: f32 = 22.0;
+/// Gap between a device's mute button and its other icons, and the width of all five with it.
+const MUTE_GAP: f32 = 8.0;
+const DEVICE_ICONS: f32 = 5.0 * ICON + 5.0 * 2.0 + MUTE_GAP;
 /// Size of the small round icon buttons in device rows.
 const ICON: f32 = 22.0;
 const BG: Color32 = Color32::from_rgb(28, 28, 32);
@@ -281,45 +285,45 @@ impl App {
     }
 
     fn mixer(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        if let Some((v, m)) = snap.master {
-            let row = AppRow { key: MASTER_KEY.into(), name: "Master volume".into(), volume: v, muted: m };
-            self.row(ui, &row, None, false);
-            ui.add_space(2.0);
-            ui.separator();
-            ui.add_space(6.0);
-        }
-        if snap.apps.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new("No apps are using audio right now.").color(TEXT_DIM));
-            ui.add_space(6.0);
-            return;
-        }
-        let ctx = ui.ctx().clone();
         let (hidden_apps, mut show_hidden) = {
             let cfg = self.overlay.shared.config.lock().unwrap();
             (cfg.hidden_apps.clone(), cfg.show_hidden)
         };
-        let (hidden, shown): (Vec<&AppRow>, Vec<&AppRow>) = snap.apps.iter().partition(|a| hidden_apps.contains(&a.key));
-        for app in shown {
-            let icon = self.texture(&ctx, &app.key);
-            self.row(ui, app, icon.as_ref(), false);
+        if snap.apps.iter().any(|a| hidden_apps.contains(&a.key)) {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.checkbox(&mut show_hidden, RichText::new("Show hidden").size(12.0).color(TEXT_DIM)).changed() {
+                    let mut cfg = self.overlay.shared.config.lock().unwrap();
+                    cfg.show_hidden = show_hidden;
+                    config::save(&cfg);
+                }
+            });
         }
-        if hidden.is_empty() {
-            return;
-        }
-        let label = RichText::new(format!("Show hidden ({})", hidden.len())).size(12.0).color(TEXT_DIM);
-        if ui.checkbox(&mut show_hidden, label).changed() {
-            let mut cfg = self.overlay.shared.config.lock().unwrap();
-            cfg.show_hidden = show_hidden;
-            config::save(&cfg);
-        }
-        ui.add_space(8.0);
-        if show_hidden {
-            for app in hidden {
-                let icon = self.texture(&ctx, &app.key);
-                self.row(ui, app, icon.as_ref(), true);
+        // These rows end further left than the device rows, clear of the scroll bar.
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width() - (SCROLL_GUTTER_APPS - SCROLL_GUTTER));
+            if let Some((v, m)) = snap.master {
+                let row = AppRow { key: MASTER_KEY.into(), name: "Master volume".into(), volume: v, muted: m };
+                self.row(ui, &row, None, false);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(6.0);
             }
-        }
+            if snap.apps.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("No apps are using audio right now.").color(TEXT_DIM));
+                ui.add_space(6.0);
+                return;
+            }
+            let ctx = ui.ctx().clone();
+            for app in &snap.apps {
+                let hidden = hidden_apps.contains(&app.key);
+                if hidden && !show_hidden {
+                    continue;
+                }
+                let icon = self.texture(&ctx, &app.key);
+                self.row(ui, app, icon.as_ref(), hidden);
+            }
+        });
     }
 
     /// One app: icon, name and value, slim slider with live level, mute button.
@@ -449,7 +453,7 @@ impl App {
                 actions.push(Cmd::SetDefault(d.id.clone()));
             }
             ui.add_space(4.0);
-            let body_w = ui.available_width() - 5.0 * ICON - 6.0 * 2.0;
+            let body_w = ui.available_width() - DEVICE_ICONS - 8.0;
             ui.allocate_ui_with_layout(Vec2::new(body_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.horizontal(|ui| {
@@ -476,14 +480,14 @@ impl App {
             ui.add_space(4.0);
             if !d.enabled {
                 // Same width as the five icons, so names stay aligned with enabled rows.
-                let enable = egui::Button::new(RichText::new("Enable").size(12.0)).min_size(Vec2::new(5.0 * ICON + 8.0, ICON));
+                let enable = egui::Button::new(RichText::new("Enable").size(12.0)).min_size(Vec2::new(DEVICE_ICONS, ICON));
                 if ui.add(enable).on_hover_text(format!("Enable this {kind} in Windows")).clicked() {
                     actions.push(Cmd::SetEnabled(d.id.clone(), true));
                 }
                 return;
             }
             // Icons sit on the slider's line, not centred between the name and the slider.
-            ui.allocate_ui_with_layout(Vec2::new(5.0 * ICON + 8.0, 38.0), egui::Layout::top_down(egui::Align::Max), |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(DEVICE_ICONS, 38.0), egui::Layout::top_down(egui::Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // With disabled devices shown, enabled ones can be disabled again from here, on the name's line.
                 if show_disabled && disable_link(ui).on_hover_text(format!("Disable this {kind} in Windows")).clicked() {
@@ -492,6 +496,11 @@ impl App {
                 ui.add_space((slider_y - ICON / 2.0 - ui.cursor().top()).max(0.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                            // Mute belongs to the slider, so it comes first, set apart from the rest.
+                            if mute_button(ui, d.muted, &d.name, d.input, ICON) {
+                                actions.push(Cmd::DeviceMute(d.id.clone(), !d.muted));
+                            }
+                            ui.add_space(MUTE_GAP);
                             // Only outputs can be starred; microphones keep the slot empty so rows line up.
                             if d.input {
                                 ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
@@ -518,9 +527,6 @@ impl App {
                                 p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
                             })
                             .clicked();
-                            if mute_button(ui, d.muted, &d.name, d.input, ICON) {
-                                actions.push(Cmd::DeviceMute(d.id.clone(), !d.muted));
-                            }
                 });
             });
         });
@@ -963,7 +969,12 @@ impl eframe::App for App {
                     self.send(Cmd::Profile(p));
                 }
             }
-            ui.add_space(15.0);
+            // The "Show hidden" line takes part of this gap, so the list moves down only a little for it.
+            let hidden_line = !self.settings_open && !self.devices_tab && {
+                let cfg = self.overlay.shared.config.lock().unwrap();
+                snap.apps.iter().any(|a| cfg.hidden_apps.contains(&a.key))
+            };
+            ui.add_space(if hidden_line { 6.0 } else { 15.0 });
             if let Some(e) = &self.error {
                 ui.colored_label(DANGER, e);
                 ui.add_space(6.0);
@@ -1477,7 +1488,7 @@ fn hide_button(ui: &mut egui::Ui, row_hovered: bool) -> bool {
 
 /// Red "Disable" text centred over a device's icons, on a soft red pill while hovered.
 fn disable_link(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(5.0 * ICON + 8.0, 16.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(DEVICE_ICONS, 16.0), Sense::click());
     let galley = ui.painter().layout_no_wrap("Disable".into(), egui::FontId::proportional(11.5), DANGER);
     if resp.hovered() || resp.has_focus() {
         let pill = Rect::from_center_size(rect.center(), galley.size() + Vec2::new(16.0, 3.0));
