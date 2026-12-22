@@ -7,8 +7,8 @@ use eframe::egui::{self, RichText, Vec2};
 use global_hotkey::hotkey::HotKey;
 
 /// Widths of a row's label and its key button.
-const LABEL_W: f32 = 158.0;
-const KEY_W: f32 = 182.0;
+const LABEL_W: f32 = 146.0;
+const KEY_W: f32 = 170.0;
 
 /// Which shortcut the next key press is recorded for.
 #[derive(Clone, PartialEq)]
@@ -18,6 +18,16 @@ pub enum Capture {
     Action(Action),
     /// The n-th "chosen apps" shortcut in the config.
     Apps(usize),
+}
+
+/// The keys a fresh install has for this shortcut, if BVM presets one.
+fn default_keys(target: &Capture) -> Option<String> {
+    let d = config::Config::default();
+    match target {
+        Capture::Open => Some(d.hotkey),
+        Capture::Action(a) => d.shortcuts.into_iter().find(|s| &s.action == a).map(|s| s.keys),
+        Capture::Apps(_) => None,
+    }
 }
 
 /// Runs the action of a pressed shortcut, working from the latest snapshot.
@@ -170,6 +180,33 @@ impl App {
         Ok(())
     }
 
+    /// After a preset shortcut that was changed or cleared: a button that puts the default back.
+    fn reset_button(&mut self, ui: &mut egui::Ui, target: &Capture, keys: &str) {
+        let Some(default) = default_keys(target) else { return };
+        let same = |a: &str, b: &str| matches!((a.parse::<HotKey>(), b.parse::<HotKey>()), (Ok(a), Ok(b)) if a.id() == b.id());
+        if same(&default, keys) {
+            return;
+        }
+        if ui.small_button("\u{21BA}").on_hover_text(format!("Reset to {}", pretty(&default))).clicked() {
+            self.cancel_capture();
+            let failed = self.assign(target, &default).err();
+            self.restore_hotkeys();
+            self.error = failed.or(self.error.take());
+        }
+    }
+
+    fn reset_all(&mut self) {
+        self.cancel_capture();
+        let d = config::Config::default();
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            cfg.hotkey = d.hotkey;
+            cfg.shortcuts = d.shortcuts;
+            config::save(&cfg);
+        }
+        self.restore_hotkeys();
+    }
+
     /// The button showing a shortcut's keys; clicking it records new ones.
     pub(super) fn key_button(&mut self, ui: &mut egui::Ui, target: Capture, keys: &str, size: Vec2) {
         let recording = self.capturing.as_ref() == Some(&target);
@@ -209,6 +246,7 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(label).size(13.0)).truncate());
             });
             self.key_button(ui, Capture::Action(action.clone()), &keys, Vec2::new(KEY_W, 22.0));
+            self.reset_button(ui, &Capture::Action(action.clone()), &keys);
             if !keys.is_empty() && ui.small_button("×").on_hover_text("Remove this shortcut").clicked() {
                 self.cancel_capture();
                 let mut cfg = self.overlay.shared.config.lock().unwrap();
@@ -282,6 +320,21 @@ impl App {
 
     pub(super) fn shortcuts_screen(&mut self, ui: &mut egui::Ui) {
         let gap = 12.0;
+        if self.confirm_defaults {
+            ui.label("This will reset all shortcuts to their defaults. Are you sure?");
+            ui.horizontal(|ui| {
+                if ui.button("Reset").clicked() {
+                    self.confirm_defaults = false;
+                    self.reset_all();
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_defaults = false;
+                }
+            });
+        } else if ui.button("Defaults").on_hover_text("Put every shortcut back the way BVM comes").clicked() {
+            self.confirm_defaults = true;
+        }
+        ui.add_space(6.0);
         ui.label(
             RichText::new("A key used here no longer reaches games or other apps.").size(12.0).color(super::text_dim()),
         );
@@ -296,6 +349,7 @@ impl App {
                 ui.add(egui::Label::new(RichText::new("Open BVM").size(13.0)).truncate());
             });
             self.key_button(ui, Capture::Open, &open, Vec2::new(KEY_W, 22.0));
+            self.reset_button(ui, &Capture::Open, &open);
         });
         self.shortcut_row(ui, "Open on the Devices tab", Action::OpenDevices);
         ui.add_space(gap);

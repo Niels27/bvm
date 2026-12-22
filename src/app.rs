@@ -175,6 +175,8 @@ pub struct App {
     capturing: Option<Capture>,
     /// Settings shows the "Shortcuts" screen.
     shortcuts_open: bool,
+    /// The "Defaults" button asked "are you sure?" and waits for the answer.
+    confirm_defaults: bool,
     /// Hotkey id to what it does, shared with the hotkey handler.
     actions: Arc<Mutex<HashMap<u32, Action>>>,
     registered: Vec<HotKey>,
@@ -266,6 +268,7 @@ impl App {
             pinned: None,
             capturing: None,
             shortcuts_open: false,
+            confirm_defaults: false,
             actions: actions.clone(),
             registered: Vec::new(),
             had_focus: false,
@@ -775,7 +778,7 @@ impl App {
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
         let gap = 16.0;
-        heading(ui, "Opening");
+        heading(ui, "General");
         if ui.add_sized([110.0, 28.0], egui::Button::new("Shortcuts")).clicked() {
             self.cancel_capture();
             self.shortcuts_open = true;
@@ -845,7 +848,7 @@ impl App {
         self.rules(ui);
         ui.add_space(gap);
 
-        heading(ui, "Devices");
+        heading(ui, "Icons");
         {
             let outputs: Vec<DeviceRow> = {
                 let snap = self.overlay.shared.snapshot.lock().unwrap();
@@ -880,9 +883,6 @@ impl App {
                     });
                 });
             }
-            ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel").on_hover_text(
-                "What the ⚙ on a device opens. Off: the modern Windows Settings page. On: the old (legacy) Sound window",
-            );
             if *cfg != before {
                 let on = cfg.switcher_tray;
                 config::save(&cfg);
@@ -891,15 +891,6 @@ impl App {
                     set_switcher(&self.overlay, on);
                 }
             }
-        }
-        ui.add_space(gap);
-
-        heading(ui, "General");
-        if ui.checkbox(&mut self.autostart, "Start with Windows").changed()
-            && let Err(e) = win::set_autostart(self.autostart)
-        {
-            self.error = Some(format!("Couldn't change start-up setting: {e}"));
-            self.autostart = win::autostart_enabled();
         }
         let ctx = ui.ctx().clone();
         let classic_icon = self
@@ -921,6 +912,25 @@ impl App {
                     }
                     ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))).tint(if theme::light() { text() } else { Color32::WHITE }));
                 });
+            }
+            if *cfg != before {
+                config::save(&cfg);
+            }
+        }
+        ui.add_space(gap);
+
+        heading(ui, "Windows");
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            let before = cfg.clone();
+            ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel").on_hover_text(
+                "What the ⚙ on a device opens. Off: the modern Windows Settings page. On: the old (legacy) Sound window",
+            );
+            if ui.checkbox(&mut self.autostart, "Start with Windows").changed()
+                && let Err(e) = win::set_autostart(self.autostart)
+            {
+                self.error = Some(format!("Couldn't change start-up setting: {e}"));
+                self.autostart = win::autostart_enabled();
             }
             ui.horizontal(|ui| {
                 ui.label("Theme");
