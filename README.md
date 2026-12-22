@@ -11,7 +11,7 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 | --- | --- |
 | ![Volume tab with a slider and mute button for each app](docs/volume.png) | ![Devices tab with outputs and microphones](docs/devices.png) |
 
-| Settings | More shortcuts |
+| Settings | Shortcuts |
 | --- | --- |
 | ![Settings](docs/settings.png) | ![Shortcut list with keys for muting and switching output](docs/shortcuts.png) |
 
@@ -45,7 +45,7 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 
 ### Shortcuts
 
-Ctrl + Alt + V opens the panel; you can change it. Other shortcuts are unset until you choose them:
+Ctrl + F12 opens the panel, Ctrl + F11 mutes the app in front and Ctrl + F10 mutes the microphone; all of them can be changed under Shortcuts in Settings. The rest are unset until you choose them:
 
 - open the panel on the Devices tab
 - mute all sound, or turn the master volume up and down
@@ -65,7 +65,7 @@ The exe is not code-signed, so Windows SmartScreen may show a warning on first r
 ## Getting started
 
 1. Put `BVM.exe` in a folder where it can stay, and run it.
-2. Press Ctrl + Alt + V, or left-click the tray icon.
+2. Press Ctrl + F12, or left-click the tray icon.
 3. In Settings (the gear), turn on Start with Windows if you want it running after a reboot.
 
 Esc, the X button or a click outside the panel closes it. Drag the top of the panel to move it.

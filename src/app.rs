@@ -4,12 +4,12 @@ mod shortcut_screen;
 mod theme;
 mod updates;
 use shortcut_screen::Capture;
-use theme::{accent, bg, card, danger, shade, strong, text, text_dim, track};
+use theme::{accent, bg, card, danger, ink, shade, strong, text, text_dim, track};
 
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
 use crate::devices::{self, DeviceRow};
 use crate::spatial;
-use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SnapTarget, SwitchMode, Theme};
+use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SwitchMode, Theme};
 use crate::update;
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
@@ -57,13 +57,19 @@ struct Overlay {
     on_devices: AtomicBool,
     /// Exe of the app that was in front when the panel opened (for snapping the mouse to its bar).
     came_from: std::sync::Mutex<Option<String>>,
-    /// Move the mouse onto a volume bar once the next frame has laid the bars out.
-    snap_pending: AtomicBool,
     /// The program chosen in the file dialog for a new app rule, and whether that dialog is up.
     picked_exe: std::sync::Mutex<Option<String>>,
     picking: AtomicBool,
     /// Dragged somewhere this time it's open: keep it there when its height changes. Not saved.
     moved: AtomicBool,
+}
+
+/// How the panel was opened; the mouse only follows when that way is switched on in Settings.
+#[derive(Clone, Copy)]
+enum Via {
+    Shortcut,
+    Icon,
+    Other,
 }
 
 impl Overlay {
@@ -76,10 +82,10 @@ impl Overlay {
     }
 
     /// y_shortcut: opened with the global shortcut, the only case where the mouse is moved.
-    fn toggle(&self, by_shortcut: bool) {
+    fn toggle(&self, via: Via) {
         let on_top = self.shared.config.lock().unwrap().always_on_top;
         let shown = win::is_visible(self.hwnd()) && (on_top || win::is_foreground(self.hwnd()));
-        if shown { self.hide() } else { self.show(by_shortcut) }
+        if shown { self.hide() } else { self.show(via) }
     }
 
     /// The "open on Devices" shortcut: opens there, switches there, or closes if already showing it.
@@ -93,14 +99,19 @@ impl Overlay {
         if shown {
             self.ctx.request_repaint();
         } else {
-            self.show(true);
+            self.show(Via::Shortcut);
         }
     }
 
-    fn show(&self, by_shortcut: bool) {
-        let (pos, last_pos, move_cursor, snap_to, on_top) = {
+    fn show(&self, via: Via) {
+        let (pos, last_pos, on_top, move_cursor) = {
             let c = self.shared.config.lock().unwrap();
-            (c.position, c.last_pos, c.move_cursor, c.snap_to, c.always_on_top)
+            let move_cursor = match via {
+                Via::Shortcut => c.move_cursor,
+                Via::Icon => c.move_cursor_tray,
+                Via::Other => false,
+            };
+            (c.position, c.last_pos, c.always_on_top, move_cursor)
         };
         *self.came_from.lock().unwrap() = win::foreground_exe();
         self.shared.visible.store(true, Ordering::Relaxed);
@@ -109,12 +120,8 @@ impl Overlay {
         self.moved.store(false, Ordering::Relaxed);
         win::place(self.hwnd(), WIDTH, self.height(), pos, last_pos, true, on_top);
         win::focus(self.hwnd());
-        if move_cursor && by_shortcut {
-            if snap_to == SnapTarget::Center {
-                win::center_cursor_on(self.hwnd());
-            } else {
-                self.snap_pending.store(true, Ordering::Relaxed);
-            }
+        if move_cursor {
+            win::center_cursor_on(self.hwnd());
         }
         self.ctx.request_repaint();
     }
@@ -153,8 +160,6 @@ pub struct App {
     overrides: HashMap<String, (f32, Instant)>,
     /// Smoothed meter levels: jump up instantly, fall back slowly, like a real meter.
     levels: HashMap<String, f32>,
-    /// Where each bar's handle was drawn this frame, for snapping the mouse.
-    handles: HashMap<String, Pos2>,
     /// The app being dragged to a new place, and how far below its row's top it was grabbed.
     drag: Option<(String, f32)>,
     /// Height of one app row including the gap after it, measured while drawing.
@@ -168,7 +173,7 @@ pub struct App {
     pinned: Option<bool>,
     /// The shortcut being recorded.
     capturing: Option<Capture>,
-    /// Settings shows the "More shortcuts" screen.
+    /// Settings shows the "Shortcuts" screen.
     shortcuts_open: bool,
     /// Hotkey id to what it does, shared with the hotkey handler.
     actions: Arc<Mutex<HashMap<u32, Action>>>,
@@ -222,7 +227,6 @@ impl App {
             came_from: Default::default(),
             picked_exe: Default::default(),
             picking: AtomicBool::new(false),
-            snap_pending: AtomicBool::new(false),
             moved: AtomicBool::new(false),
         });
 
@@ -235,7 +239,7 @@ impl App {
                     return;
                 }
                 if e.id == id.load(Ordering::Relaxed) {
-                    ov.toggle(true);
+                    ov.toggle(Via::Shortcut);
                 } else {
                     let action = actions.lock().unwrap().get(&e.id).cloned();
                     if let Some(a) = action {
@@ -254,7 +258,6 @@ impl App {
             textures: HashMap::new(),
             overrides: HashMap::new(),
             levels: HashMap::new(),
-            handles: HashMap::new(),
             drag: None,
             row_height: 49.0,
             classic_icon: None,
@@ -510,7 +513,6 @@ impl App {
                 let (new, handle) = level_slider(ui, &app.name, value, level, app.muted);
                 changed = new;
                 slider_y = handle.y;
-                self.handles.insert(app.key.clone(), handle);
             });
             // On the slider's line, like the device icons.
             ui.allocate_ui_with_layout(Vec2::new(26.0, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -653,7 +655,6 @@ impl App {
                         actions.push(Cmd::DeviceVolume(d.id.clone(), v));
                     }
                     slider_y = handle.y;
-                    self.handles.insert(key.clone(), handle);
                 }
             });
             ui.add_space(4.0);
@@ -733,7 +734,7 @@ impl App {
             (Some(_), None) => "Spatial sound".to_string(),
         };
         let resp = icon_response(ui, &tip, |p, c, color| {
-            let color = if on { accent() } else if d.spatial.is_none() { shade(80) } else { color };
+            let color = if on { accent() } else if d.spatial.is_none() { ink(80) } else { color };
             paint_surround(p, c, color);
         });
         let Some(sp) = &d.spatial else { return };
@@ -756,7 +757,7 @@ impl App {
             _ => "Enhancements".to_string(),
         };
         let resp = icon_response(ui, &tip, |p, c, color| {
-            let color = if on { accent() } else if d.effects.is_empty() { shade(80) } else { color };
+            let color = if on { accent() } else if d.effects.is_empty() { ink(80) } else { color };
             paint_wave(p, c, color);
         });
         if d.effects.is_empty() {
@@ -773,20 +774,56 @@ impl App {
         });
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
-        let gap = 14.0;
-        heading(ui, "Shortcut to open");
-        let current = self.overlay.shared.config.lock().unwrap().hotkey.clone();
-        ui.horizontal(|ui| {
-            let more_w = 120.0;
-            let width = ui.available_width() - more_w - ui.spacing().item_spacing.x;
-            self.key_button(ui, Capture::Open, &current, Vec2::new(width, 30.0));
-            if ui.add_sized([more_w, 30.0], egui::Button::new("More shortcuts")).clicked() {
-                self.cancel_capture();
-                self.shortcuts_open = true;
+        let gap = 16.0;
+        heading(ui, "Opening");
+        if ui.add_sized([110.0, 28.0], egui::Button::new("Shortcuts")).clicked() {
+            self.cancel_capture();
+            self.shortcuts_open = true;
+        }
+        ui.add_space(4.0);
+        let mut restart_as_admin = false;
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            let before = cfg.clone();
+            ui.horizontal(|ui| {
+                ui.label("Open at");
+                ui.radio_value(&mut cfg.position, Position::BottomRight, "Bottom right");
+                ui.radio_value(&mut cfg.position, Position::Center, "Center");
+                ui.radio_value(&mut cfg.position, Position::Remembered, "Where I left it")
+                    .on_hover_text("Drag the panel by its header; it opens there next time");
+            });
+            ui.horizontal(|ui| {
+                let on_top = ui
+                    .checkbox(&mut cfg.always_on_top, "Open on top of other windows")
+                    .on_hover_text("Turn off to let other windows cover BVM; it then stays open when you click elsewhere");
+                if on_top.changed() {
+                    win::set_on_top(self.overlay.hwnd(), cfg.always_on_top);
+                }
+                if !win::is_elevated() {
+                    let warning = egui::Label::new(RichText::new("\u{26A0}").color(Color32::from_rgb(230, 170, 60)))
+                        .sense(Sense::click());
+                    restart_as_admin = ui
+                        .add(warning)
+                        .on_hover_text("Some games block the shortcut unless BVM runs as administrator.\nClick to restart it that way.")
+                        .clicked();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Move mouse when opening via");
+                ui.checkbox(&mut cfg.move_cursor, "Shortcut").on_hover_text("Useful in games that hide or lock the cursor");
+                ui.checkbox(&mut cfg.move_cursor_tray, "Icon").on_hover_text("The tray icon or its Open menu item");
+            });
+            if *cfg != before {
+                config::save(&cfg);
             }
-        });
-        if self.capturing.is_some() {
-            self.capture_keys(ui.ctx());
+        }
+        // After the lock is released: quitting saves the settings.
+        if restart_as_admin {
+            let args = format!("{} {}", update::AFTER_UPDATE_ARG, std::process::id());
+            if std::env::current_exe().is_ok_and(|exe| win::run_as_admin(&exe, &args)) {
+                self.overlay.remember_position();
+                quit(&self.overlay.shared);
+            }
         }
         ui.add_space(gap);
 
@@ -802,11 +839,8 @@ impl App {
             }
         }
         ui.add_space(6.0);
-        ui.label(
-            RichText::new("Switch profile while an app is running. When it closes, the profile you had before comes back.")
-                .size(12.0)
-                .color(text_dim()),
-        );
+        ui.label(RichText::new("Link an app to a profile").size(12.0).color(text_dim()))
+            .on_hover_text("While the app runs, its profile is active. When it closes, your previous profile comes back.");
         ui.add_space(4.0);
         self.rules(ui);
         ui.add_space(gap);
@@ -876,85 +910,36 @@ impl App {
                 Some(ctx.load_texture("classic_volume", img, egui::TextureOptions::LINEAR))
             })
             .clone();
-        let mut cfg = self.overlay.shared.config.lock().unwrap();
-        let before = cfg.clone();
-        ui.horizontal(|ui| {
-            ui.label("Theme");
-            egui::ComboBox::from_id_salt("theme")
-                .selected_text(cfg.theme.label())
-                .show_ui(ui, |ui| {
-                    for t in Theme::ALL {
-                        ui.selectable_value(&mut cfg.theme, t, t.label());
-                    }
-                })
-                .response
-                .on_hover_text("Windows follows the system's light or dark mode and its accent color");
-        });
-        if let Some(tex) = classic_icon {
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut cfg.classic_tray_icon, "Use the classic Windows volume icon in the tray").changed() {
-                    set_tray_icon(cfg.classic_tray_icon);
-                }
-                ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))).tint(if theme::light() { text() } else { Color32::WHITE }));
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.label("Open at");
-            ui.radio_value(&mut cfg.position, Position::BottomRight, "Bottom right");
-            ui.radio_value(&mut cfg.position, Position::Center, "Center");
-            ui.radio_value(&mut cfg.position, Position::Remembered, "Where I left it")
-                .on_hover_text("Drag the panel by its header; it opens there next time");
-        });
-        let mut restart_as_admin = false;
-        ui.horizontal(|ui| {
-            let on_top = ui
-                .checkbox(&mut cfg.always_on_top, "Open on top of other windows")
-                .on_hover_text("Turn off to let other windows cover BVM; it then stays open when you click elsewhere");
-            if on_top.changed() {
-                win::set_on_top(self.overlay.hwnd(), cfg.always_on_top);
-            }
-            if !win::is_elevated() {
-                let warning = egui::Label::new(RichText::new("\u{26A0}").color(Color32::from_rgb(230, 170, 60)))
-                    .sense(Sense::click());
-                restart_as_admin = ui
-                    .add(warning)
-                    .on_hover_text("Some games block the shortcut unless BVM runs as administrator.\nClick to restart it that way.")
-                    .clicked();
-            }
-        });
-        ui.checkbox(&mut cfg.move_cursor, "When opened with the shortcut, move the mouse to")
-            .on_hover_text("Useful in games that hide or lock the cursor");
-        ui.add_enabled_ui(cfg.move_cursor, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(24.0);
-                ui.radio_value(&mut cfg.snap_to, SnapTarget::Center, "Center");
-                ui.radio_value(&mut cfg.snap_to, SnapTarget::Master, "Master volume");
-                ui.radio_value(&mut cfg.snap_to, SnapTarget::App, "Current app")
-                    .on_hover_text("The bar of the app you were in when you opened the panel");
-            });
-        });
-        if *cfg != before {
-            config::save(&cfg);
-        }
-        drop(cfg);
-
-        // After the lock is released: quitting saves the settings.
-        if restart_as_admin {
-            let args = format!("{} {}", update::AFTER_UPDATE_ARG, std::process::id());
-            if std::env::current_exe().is_ok_and(|exe| win::run_as_admin(&exe, &args)) {
-                self.overlay.remember_position();
-                quit(&self.overlay.shared);
-            }
-        }
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
-            let check = ui.checkbox(&mut cfg.close_to_tray, "Closing minimizes to tray");
-            if check.on_hover_text("Turn off to quit BVM when you close it").changed() {
+            let before = cfg.clone();
+            ui.checkbox(&mut cfg.close_to_tray, "Closing minimizes to tray").on_hover_text("Turn off to quit BVM when you close it");
+            if let Some(tex) = classic_icon {
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut cfg.classic_tray_icon, "Use the classic Windows volume icon in the tray").changed() {
+                        set_tray_icon(cfg.classic_tray_icon);
+                    }
+                    ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))).tint(if theme::light() { text() } else { Color32::WHITE }));
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                egui::ComboBox::from_id_salt("theme")
+                    .selected_text(cfg.theme.label())
+                    .show_ui(ui, |ui| {
+                        for t in Theme::ALL {
+                            ui.selectable_value(&mut cfg.theme, t, t.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Windows follows the system's light or dark mode and its accent color");
+            });
+            if *cfg != before {
                 config::save(&cfg);
             }
         }
+        ui.add_space(gap);
         updates::settings(ui, &self.overlay);
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
             updates::footer(ui, &self.overlay);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1085,22 +1070,6 @@ impl App {
         });
     }
 
-    /// Puts the mouse on the master bar or the bar of the app the user came from; the panel's middle if neither is shown.
-    fn snap_cursor(&self, ctx: &egui::Context) {
-        let target = match self.overlay.shared.config.lock().unwrap().snap_to {
-            SnapTarget::App => self.overlay.came_from.lock().unwrap().clone(),
-            _ => None,
-        };
-        let handle = target.and_then(|k| self.handles.get(&k)).or_else(|| self.handles.get(MASTER_KEY));
-        match handle {
-            Some(p) => {
-                let ppp = ctx.pixels_per_point();
-                win::move_cursor_to(self.overlay.hwnd(), (p.x * ppp).round() as i32, (p.y * ppp).round() as i32);
-            }
-            None => win::center_cursor_on(self.overlay.hwnd()),
-        }
-    }
-
     /// The X button and Alt+F4: hide to the tray, or quit if the user turned that off.
     fn close(&mut self) {
         if self.overlay.shared.config.lock().unwrap().close_to_tray {
@@ -1135,7 +1104,7 @@ impl eframe::App for App {
         }
         self.frames += 1;
         if self.frames == 2 {
-            if self.start_visible { self.overlay.show(false) } else { self.overlay.hide() }
+            if self.start_visible { self.overlay.show(Via::Other) } else { self.overlay.hide() }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             // Alt+F4 does what the close button does.
@@ -1197,7 +1166,6 @@ impl eframe::App for App {
         let hide_profiles = self.overlay.shared.config.lock().unwrap().hide_profiles;
         // The narrow right margin lets the list's scroll bar sit near the window edge.
         let margin = egui::Margin { left: 16, right: 3, top: 14, bottom: 8 };
-        self.handles.clear();
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_width(WIDTH - 19.0);
             // Everything above the list keeps the normal 16px right margin.
@@ -1212,7 +1180,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.set_height(28.0);
                     if self.settings_open {
-                        let title = if self.shortcuts_open { "More shortcuts" } else { "Settings" };
+                        let title = if self.shortcuts_open { "Shortcuts" } else { "Settings" };
                         ui.label(RichText::new(title).size(15.0).color(text()));
                     } else {
                         if tab_button(ui, "Volume", !self.devices_tab).clicked() {
@@ -1308,9 +1276,6 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.overlay.snap_pending.swap(false, Ordering::Relaxed) {
-            self.snap_cursor(ui.ctx());
-        }
     }
 }
 
@@ -1370,7 +1335,7 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
     if fill_w > 0.5 {
         let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, track_h));
         let (dim, bright) =
-            if muted { (shade(78), shade(78)) } else { (accent().gamma_multiply(0.42), accent()) };
+            if muted { (ink(78), ink(78)) } else { (accent().gamma_multiply(0.42), accent()) };
         p.rect_filled(fill, radius, dim);
         let live_w = if muted { 0.0 } else { fill_w * level.clamp(0.0, 1.0) };
         if live_w > 0.5 {
@@ -1427,7 +1392,7 @@ fn default_dot(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
     if on {
         p.circle_filled(c, 5.5, accent());
     } else {
-        let color = if resp.hovered() && enabled { text() } else { shade(if enabled { 90 } else { 60 }) };
+        let color = if resp.hovered() && enabled { text() } else { ink(if enabled { 90 } else { 60 }) };
         p.circle_stroke(c, 5.0, Stroke::new(1.5, color));
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, "Default device"));
@@ -1653,7 +1618,7 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
     let ov = overlay.clone();
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| match e {
         TrayIconEvent::Click { id, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
-            if id.as_ref() == SWITCHER_TRAY { cycle_output(&ov) } else { ov.toggle(false) }
+            if id.as_ref() == SWITCHER_TRAY { cycle_output(&ov) } else { ov.toggle(Via::Icon) }
         }
         // Rebuild the device menu as the mouse arrives, so a right-click always shows the current devices.
         TrayIconEvent::Enter { id, .. } if id.as_ref() == SWITCHER_TRAY => refresh_switcher(&ov.shared),
@@ -1669,13 +1634,13 @@ fn build_tray(overlay: Arc<Overlay>) -> Result<(), Box<dyn std::error::Error + S
         if let Some(device) = e.id.as_ref().strip_prefix(DEVICE_ITEM) {
             let _ = overlay.tx.send(Cmd::SetDefault(device.to_string()));
         } else if e.id == OPEN_ITEM {
-            overlay.show(false);
+            overlay.show(Via::Icon);
         } else if e.id == SETTINGS_ITEM {
             overlay.open_settings.store(true, Ordering::Relaxed);
-            overlay.show(false);
+            overlay.show(Via::Other);
         } else if e.id == UPDATE_ITEM {
             overlay.open_settings.store(true, Ordering::Relaxed);
-            overlay.show(false);
+            overlay.show(Via::Other);
             updates::install(&overlay);
         } else if e.id == QUIT_ITEM {
             overlay.remember_position();
@@ -1922,6 +1887,10 @@ fn style(ctx: &egui::Context) {
         // Every clickable thing brightens a little and shows the hand cursor on hover.
         s.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         let w = &mut s.visuals.widgets;
+        if theme::light() {
+            // Light surfaces are close to the background, so they get an outline.
+            w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_gray(190));
+        }
         w.inactive.bg_fill = shade(52);
         w.inactive.weak_bg_fill = shade(44);
         w.hovered.bg_fill = shade(66);
@@ -1954,6 +1923,14 @@ fn set_tray_icon(classic: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_shortcuts_parse() {
+        let cfg = config::Config::default();
+        for spec in std::iter::once(&cfg.hotkey).chain(cfg.shortcuts.iter().map(|s| &s.keys)) {
+            assert!(spec.parse::<HotKey>().is_ok(), "{spec}");
+        }
+    }
 
     #[test]
     fn recorded_shortcuts_parse() {

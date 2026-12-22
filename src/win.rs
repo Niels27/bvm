@@ -390,16 +390,6 @@ pub fn foreground_exe() -> Option<String> {
     }
 }
 
-/// Moves the mouse to a point given in pixels inside the window's client area.
-pub fn move_cursor_to(hwnd: HWND, x: i32, y: i32) {
-    unsafe {
-        let mut p = POINT { x, y };
-        if windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p).as_bool() {
-            let _ = SetCursorPos(p.x, p.y);
-        }
-    }
-}
-
 /// Small-icon size in pixels (16 at 100% scaling), what the tray shows.
 pub fn small_icon_size() -> i32 {
     unsafe { GetSystemMetrics(SM_CXSMICON) }

@@ -75,17 +75,6 @@ impl Theme {
     }
 }
 
-/// Where the mouse goes when the panel opens (if move_cursor is on).
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-pub enum SnapTarget {
-    /// Middle of the panel.
-    Center,
-    /// The master volume bar.
-    Master,
-    /// The bar of the app that was in front when the panel opened, else the master bar.
-    App,
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct AppVolume {
     /// 0.0..=1.0, the scale Windows uses.
@@ -111,9 +100,10 @@ pub struct Config {
     pub position: Position,
     /// Top-left corner in screen pixels, for Position::Remembered.
     pub last_pos: Option<[i32; 2]>,
-    /// Put the mouse on the panel when it opens (handy in games that hide the cursor).
+    /// Put the mouse in the middle of the panel when a shortcut opens it (handy in games that hide the cursor).
     pub move_cursor: bool,
-    pub snap_to: SnapTarget,
+    /// The same when it opens from the tray icon or its menu.
+    pub move_cursor_tray: bool,
     pub hide_profiles: bool,
     /// Show the Windows speaker icon in the tray instead of the BVM logo.
     pub classic_tray_icon: bool,
@@ -161,11 +151,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            hotkey: "ctrl+alt+V".into(),
+            hotkey: "ctrl+F12".into(),
             position: Position::BottomRight,
             last_pos: None,
-            move_cursor: false,
-            snap_to: SnapTarget::Center,
+            move_cursor: true,
+            move_cursor_tray: false,
             hide_profiles: false,
             classic_tray_icon: false,
             close_to_tray: true,
@@ -178,7 +168,11 @@ impl Default for Config {
             hidden_apps: Vec::new(),
             show_hidden: false,
             app_order: Vec::new(),
-            shortcuts: Vec::new(),
+            // A few that rarely clash with anything; the rest stay unset.
+            shortcuts: vec![
+                Shortcut { keys: "ctrl+F11".into(), action: Action::FrontMute },
+                Shortcut { keys: "ctrl+F10".into(), action: Action::MuteMic },
+            ],
             always_on_top: true,
             check_updates: true,
             theme: Theme::Dark,

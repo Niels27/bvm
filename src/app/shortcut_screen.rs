@@ -1,4 +1,4 @@
-//! Registering the global shortcuts, recording new ones and the "More shortcuts" screen.
+//! Registering the global shortcuts, recording new ones and the "Shortcuts" screen.
 
 use super::{App, Overlay, heading, pretty, text_link};
 use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Shortcut};
@@ -288,6 +288,15 @@ impl App {
         ui.add_space(gap);
 
         heading(ui, "Panel");
+        let open = self.overlay.shared.config.lock().unwrap().hotkey.clone();
+        ui.horizontal(|ui| {
+            let cell = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(Vec2::new(LABEL_W, 22.0), cell, |ui| {
+                ui.set_min_width(LABEL_W);
+                ui.add(egui::Label::new(RichText::new("Open BVM").size(13.0)).truncate());
+            });
+            self.key_button(ui, Capture::Open, &open, Vec2::new(KEY_W, 22.0));
+        });
         self.shortcut_row(ui, "Open on the Devices tab", Action::OpenDevices);
         ui.add_space(gap);
 

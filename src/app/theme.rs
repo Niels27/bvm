@@ -65,19 +65,19 @@ pub fn accent() -> Color32 {
 }
 
 pub fn bg() -> Color32 {
-    pick(Color32::from_rgb(28, 28, 32), Color32::from_rgb(243, 243, 246))
+    pick(Color32::from_rgb(28, 28, 32), Color32::from_rgb(232, 233, 238))
 }
 
 pub fn track() -> Color32 {
-    pick(Color32::from_rgb(46, 46, 53), Color32::from_rgb(221, 221, 229))
+    pick(Color32::from_rgb(46, 46, 53), Color32::from_rgb(205, 207, 216))
 }
 
 pub fn text() -> Color32 {
-    pick(Color32::from_rgb(222, 222, 228), Color32::from_rgb(32, 32, 38))
+    pick(Color32::from_rgb(222, 222, 228), Color32::from_rgb(28, 28, 34))
 }
 
 pub fn text_dim() -> Color32 {
-    pick(Color32::from_rgb(141, 141, 150), Color32::from_rgb(104, 104, 114))
+    pick(Color32::from_rgb(141, 141, 150), Color32::from_rgb(92, 92, 104))
 }
 
 pub fn danger() -> Color32 {
@@ -89,14 +89,24 @@ pub fn strong() -> Color32 {
     pick(Color32::WHITE, Color32::from_rgb(10, 10, 14))
 }
 
-/// A gray written for the dark theme; the light theme gets its mirror.
+/// A surface gray written for the dark theme (buttons, tiles, hover fills). Light surfaces are
+/// lighter than the background, like cards, and darken a little as they get more prominent.
 pub fn shade(dark_gray: u8) -> Color32 {
+    if light() {
+        Color32::from_gray((255.0 - (f32::from(dark_gray) - 40.0) * 1.1).clamp(150.0, 255.0) as u8)
+    } else {
+        Color32::from_gray(dark_gray)
+    }
+}
+
+/// A gray for marks (muted bar, disabled icon) written for the dark theme; the light theme gets its mirror.
+pub fn ink(dark_gray: u8) -> Color32 {
     Color32::from_gray(if light() { 255 - dark_gray } else { dark_gray })
 }
 
 /// The faint panel behind a group of rows.
 pub fn card() -> Color32 {
-    pick(Color32::from_white_alpha(8), Color32::from_black_alpha(12))
+    pick(Color32::from_white_alpha(8), Color32::from_black_alpha(16))
 }
 
 #[cfg(test)]
