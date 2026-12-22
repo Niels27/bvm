@@ -1084,10 +1084,9 @@ impl App {
         });
     }
 
-    /// The running apps, shown while the pointer is over the rule's name field or the list itself.
+    /// The running apps, shown after a click in the rule's name field until one is picked or the user clicks elsewhere.
     fn running_apps_list(&mut self, ui: &mut egui::Ui, field: &egui::Response) {
-        let over_field = ui.rect_contains_pointer(field.rect.expand(5.0));
-        self.apps_list_open |= over_field;
+        self.apps_list_open |= field.clicked();
         if !self.apps_list_open {
             return;
         }
@@ -1106,7 +1105,8 @@ impl App {
         });
         let pointer = ui.input(|i| i.pointer.latest_pos());
         let over_list = popup.is_some_and(|p| pointer.is_some_and(|at| p.response.rect.expand(8.0).contains(at)));
-        if chosen || !(over_field || over_list) {
+        let clicked_away = ui.input(|i| i.pointer.any_pressed()) && !field.contains_pointer();
+        if chosen || (!over_list && (clicked_away || field.lost_focus())) {
             self.apps_list_open = false;
             self.windowed_apps = None; // read again next time, apps come and go
         }
@@ -1184,6 +1184,7 @@ impl eframe::App for App {
         if self.overlay.just_shown.swap(false, Ordering::Relaxed) {
             self.had_focus = false;
             self.windowed_apps = None;
+            self.apps_list_open = false;
         }
         updates::apply(&self.overlay);
         if let Some(n) = self.overlay.shared.notice.lock().unwrap().take() {
@@ -1301,6 +1302,7 @@ impl eframe::App for App {
                 self.error_view = view;
                 self.error = None;
                 self.confirm_defaults = false;
+                self.apps_list_open = false;
             }
             if let Some(e) = &self.error {
                 ui.set_max_width(WIDTH - 32.0);

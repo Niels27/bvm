@@ -15,6 +15,10 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 | --- | --- |
 | ![Settings](docs/settings.png) | ![Shortcut list with keys for muting and switching output](docs/shortcuts.png) |
 
+| Frutiger Aero theme | Retro theme |
+| --- | --- |
+| ![Volume tab with a sky and meadow background, bubbles and glossy green bars](docs/aero.png) | ![Volume tab in the style of Windows 95, with square gray buttons and a blue title bar](docs/retro.png) |
+
 ## Compared with the Windows mixer
 
 - Opens with one shortcut, on top of the program you are in.
@@ -22,7 +26,7 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 - Switches the output or microphone in one click, from the panel, the tray or a key.
 - Binds keys to mute the app in front, mute chosen apps, mute the microphone and more.
 - Lets you hide apps and drag the rest into your own order.
-- Twelve themes: dark, light, your Windows mode and accent color, seven plain colors, Frutiger Aero, and Retro, which looks like Windows 95.
+- Eleven themes: your Windows mode and accent color, dark, light, five colors, true black, Frutiger Aero, and Retro, which looks like Windows 95.
 
 ## Features
 

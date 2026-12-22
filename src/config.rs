@@ -66,23 +66,21 @@ pub enum Theme {
     Green,
     Pink,
     Purple,
-    Gray,
     Black,
     Aero,
     Retro,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 12] = [
+    pub const ALL: [Theme; 11] = [
+        Theme::Windows,
         Theme::Dark,
         Theme::Light,
-        Theme::Windows,
         Theme::Red,
         Theme::Blue,
         Theme::Green,
         Theme::Pink,
         Theme::Purple,
-        Theme::Gray,
         Theme::Black,
         Theme::Aero,
         Theme::Retro,
@@ -98,12 +96,17 @@ impl Theme {
             Theme::Green => "Green",
             Theme::Pink => "Pink",
             Theme::Purple => "Purple",
-            Theme::Gray => "Gray",
             Theme::Black => "True black",
             Theme::Aero => "Frutiger Aero",
             Theme::Retro => "Retro",
         }
     }
+}
+
+/// A theme this version doesn't have must not make the whole file, saved volumes included, invalid.
+fn known_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Theme, D::Error> {
+    let name = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(name).unwrap_or_default())
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -165,6 +168,7 @@ pub struct Config {
     pub collapsed_inputs: bool,
     /// Ask GitHub once a day whether there is a newer release.
     pub check_updates: bool,
+    #[serde(deserialize_with = "known_theme")]
     pub theme: Theme,
     /// The panel stays above other windows, and closes when you click elsewhere.
     pub always_on_top: bool,
@@ -391,6 +395,13 @@ mod tests {
         let reset = c.with_default_settings();
         assert_eq!((reset.theme, reset.close_to_tray), (Theme::Dark, true));
         assert_eq!((&reset.hotkey, &reset.rules), (&c.hotkey, &c.rules));
+    }
+
+    #[test]
+    fn unknown_theme_keeps_the_rest() {
+        let c = parse(r#"{"theme":"Gray","hotkey":"F9"}"#);
+        assert_eq!((c.theme, c.hotkey.as_str()), (Theme::Dark, "F9"));
+        assert_eq!(parse(r#"{"theme":"Retro"}"#).theme, Theme::Retro);
     }
 
     #[test]

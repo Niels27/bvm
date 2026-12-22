@@ -45,7 +45,6 @@ const BLUE: Look = look(false, [17, 28, 48], [227, 237, 251], [146, 167, 199], [
 const GREEN: Look = look(false, [18, 33, 27], [227, 243, 234], [142, 178, 159], [35, 60, 48], [82, 201, 138]);
 const PINK: Look = look(true, [252, 229, 239], [64, 18, 42], [132, 66, 100], [240, 196, 216], [199, 40, 112]);
 const PURPLE: Look = look(false, [32, 23, 48], [237, 230, 250], [172, 156, 203], [57, 43, 83], [171, 130, 255]);
-const GRAY: Look = look(false, [58, 60, 65], [242, 243, 246], [190, 193, 201], [84, 87, 94], [203, 208, 218]);
 const BLACK: Look = look(false, [0, 0, 0], [232, 232, 236], [142, 142, 150], [36, 36, 40], [63, 169, 245]);
 const AERO: Look = Look { skin: Skin::Aero, ..look(true, [214, 238, 252], [8, 36, 64], [34, 72, 104], [182, 212, 236], [0, 108, 188]) };
 const RETRO: Look =
@@ -75,7 +74,6 @@ pub fn resolve(theme: Theme) -> Look {
         Theme::Green => GREEN,
         Theme::Pink => PINK,
         Theme::Purple => PURPLE,
-        Theme::Gray => GRAY,
         Theme::Black => BLACK,
         Theme::Aero => AERO,
         Theme::Retro => RETRO,
@@ -230,6 +228,7 @@ pub fn card_edge() -> Stroke {
 
 /// Widget colors and shapes for the themes that need more than the shared setup.
 pub fn restyle_visuals(v: &mut egui::Visuals) {
+    v.selection.stroke.color = on_accent();
     let l = current();
     if !l.tinted {
         return;
@@ -246,7 +245,6 @@ pub fn restyle_visuals(v: &mut egui::Visuals) {
     }
     (w.open.weak_bg_fill, w.open.bg_fill) = (shade(62), shade(62));
     w.open.bg_stroke = Stroke::new(1.0, shade(84));
-    v.selection.stroke.color = on_accent();
     v.hyperlink_color = accent();
     v.weak_text_color = Some(text_dim());
     v.window_fill = shade(34);
