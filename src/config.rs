@@ -61,16 +61,47 @@ pub enum Theme {
     Dark,
     Light,
     Windows,
+    Red,
+    Blue,
+    Green,
+    Pink,
+    Purple,
+    Gray,
+    Black,
+    Aero,
+    Retro,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::Windows];
+    pub const ALL: [Theme; 12] = [
+        Theme::Dark,
+        Theme::Light,
+        Theme::Windows,
+        Theme::Red,
+        Theme::Blue,
+        Theme::Green,
+        Theme::Pink,
+        Theme::Purple,
+        Theme::Gray,
+        Theme::Black,
+        Theme::Aero,
+        Theme::Retro,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Theme::Dark => "Dark",
             Theme::Light => "Light",
             Theme::Windows => "Windows",
+            Theme::Red => "Red",
+            Theme::Blue => "Blue",
+            Theme::Green => "Green",
+            Theme::Pink => "Pink",
+            Theme::Purple => "Purple",
+            Theme::Gray => "Gray",
+            Theme::Black => "True black",
+            Theme::Aero => "Frutiger Aero",
+            Theme::Retro => "Retro",
         }
     }
 }
@@ -195,6 +226,28 @@ impl Config {
 
     pub fn volumes_mut(&mut self) -> &mut Volumes {
         &mut self.profiles[self.profile]
+    }
+
+    /// This config with everything on the Settings screen as a fresh install has it. Shortcuts,
+    /// app links, volumes and what the user arranged on the other screens stay.
+    pub fn with_default_settings(&self) -> Self {
+        let d = Self::default();
+        Self {
+            position: d.position,
+            always_on_top: d.always_on_top,
+            move_cursor: d.move_cursor,
+            move_cursor_tray: d.move_cursor_tray,
+            hide_profiles: d.hide_profiles,
+            switcher_tray: d.switcher_tray,
+            switch_mode: d.switch_mode,
+            switch_custom: d.switch_custom,
+            close_to_tray: d.close_to_tray,
+            classic_tray_icon: d.classic_tray_icon,
+            legacy_sound_settings: d.legacy_sound_settings,
+            theme: d.theme,
+            check_updates: d.check_updates,
+            ..self.clone()
+        }
     }
 
     /// The outputs a switch cycles through; empty means all of them.
@@ -329,6 +382,15 @@ mod tests {
         assert_eq!(c.profiles.len(), PROFILES);
         assert_eq!(c.profiles[0]["spotify.exe"].volume, 0.4);
         assert_eq!(c.hotkey, Config::default().hotkey);
+    }
+
+    #[test]
+    fn default_settings_keep_the_users_own_things() {
+        let mut c = Config { theme: Theme::Retro, close_to_tray: false, hotkey: "F9".into(), ..Default::default() };
+        c.rules.push(Rule { exe: "game.exe".into(), profile: 1 });
+        let reset = c.with_default_settings();
+        assert_eq!((reset.theme, reset.close_to_tray), (Theme::Dark, true));
+        assert_eq!((&reset.hotkey, &reset.rules), (&c.hotkey, &c.rules));
     }
 
     #[test]

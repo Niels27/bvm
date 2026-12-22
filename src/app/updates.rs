@@ -1,6 +1,6 @@
 //! When to look for a new release, and how the panel offers and installs it.
 
-use super::{Overlay, accent, quit, strong, text_dim, text_link};
+use super::{Overlay, accent, quit, round, strong, text_dim, text_link, theme};
 use crate::{config, update};
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
@@ -145,7 +145,7 @@ pub fn prompt(ui: &mut egui::Ui, overlay: &Arc<Overlay>) {
     if !release.important || updates.later.load(Ordering::Relaxed) || updates.state.lock().unwrap().skip == release.version {
         return;
     }
-    egui::Frame::new().fill(accent().gamma_multiply(0.18)).corner_radius(10).inner_margin(8).show(ui, |ui| {
+    egui::Frame::new().fill(accent().gamma_multiply(0.18)).stroke(theme::card_edge()).corner_radius(round(10)).inner_margin(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(format!("Version {} has an important fix.", release.version)).color(strong()));
         ui.horizontal(|ui| {
@@ -188,6 +188,8 @@ pub fn footer(ui: &mut egui::Ui, overlay: &Arc<Overlay>) {
             }
         }
     }
+    // Close to the link, so the box reads as part of it.
+    ui.add_space(-6.0);
     let mut cfg = overlay.shared.config.lock().unwrap();
     if ui.checkbox(&mut cfg.check_updates, "Daily").on_hover_text("Look for a new version once a day").changed() {
         config::save(&cfg);

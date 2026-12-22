@@ -221,7 +221,7 @@ impl App {
         // A set shortcut is filled in the icon's blue, so it reads as active.
         let set = !keys.is_empty() && !recording;
         if set {
-            label = label.color(egui::Color32::WHITE);
+            label = label.color(if super::theme::light() { super::on_accent() } else { egui::Color32::WHITE });
         }
         let mut button = egui::Button::new(label).min_size(size).truncate();
         if set {
@@ -321,16 +321,9 @@ impl App {
     pub(super) fn shortcuts_screen(&mut self, ui: &mut egui::Ui) {
         let gap = 12.0;
         if self.confirm_defaults {
-            ui.label("This will reset all shortcuts to their defaults. Are you sure?");
-            ui.horizontal(|ui| {
-                if ui.button("Reset").clicked() {
-                    self.confirm_defaults = false;
-                    self.reset_all();
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm_defaults = false;
-                }
-            });
+            if self.confirm_reset(ui, "This will reset all shortcuts to their defaults. Are you sure?") {
+                self.reset_all();
+            }
         } else if ui.button("Defaults").on_hover_text("Put every shortcut back the way BVM comes").clicked() {
             self.confirm_defaults = true;
         }

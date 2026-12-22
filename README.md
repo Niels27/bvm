@@ -22,7 +22,7 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 - Switches the output or microphone in one click, from the panel, the tray or a key.
 - Binds keys to mute the app in front, mute chosen apps, mute the microphone and more.
 - Lets you hide apps and drag the rest into your own order.
-- Comes in dark, light, or in your Windows mode and accent color.
+- Twelve themes: dark, light, your Windows mode and accent color, seven plain colors, Frutiger Aero, and Retro, which looks like Windows 95.
 
 ## Features
 

@@ -189,8 +189,8 @@ pub fn claim_single_instance() -> bool {
 
 // ---- Overlay window ----
 
-pub fn round_corners(hwnd: HWND) {
-    let pref = DWMWCP_ROUND;
+pub fn round_corners(hwnd: HWND, round: bool) {
+    let pref = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const pref).cast(), size_of_val(&pref) as u32);
     }
