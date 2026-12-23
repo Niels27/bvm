@@ -37,7 +37,7 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 - Saved volumes per app, reapplied after restarts.
 - Profiles A to E, each with its own volumes. A profile can follow a program: it switches while that program runs and switches back afterwards.
 - Apps built on WebView2, such as the new Teams and Outlook, are listed under their own names. Apps stay listed while they run, even when silent.
-- Hide an app with the eye that appears next to its name. Drag an app's icon to reorder the list.
+- Hide an app with the eye that appears next to its name; in the compact layout, right-click its icon. Drag an app's icon to reorder the list.
 
 ### Devices
 
