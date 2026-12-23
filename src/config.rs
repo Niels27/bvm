@@ -103,6 +103,17 @@ impl Theme {
     }
 }
 
+/// How much room each app takes on the Volume tab.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum VolumeLayout {
+    #[default]
+    Standard,
+    /// Smaller icons and tighter rows, with the number after the bar.
+    Compact,
+    /// One line per app, without names.
+    Minimal,
+}
+
 /// A theme this version doesn't have must not make the whole file, saved volumes included, invalid.
 fn known_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Theme, D::Error> {
     let name = serde_json::Value::deserialize(d)?;
@@ -139,6 +150,10 @@ pub struct Config {
     /// The same when it opens from the tray icon or its menu.
     pub move_cursor_tray: bool,
     pub hide_profiles: bool,
+    pub volume_layout: VolumeLayout,
+    /// Height of the lists in points, once the user dragged the panel's bottom edge.
+    pub volume_height: Option<f32>,
+    pub devices_height: Option<f32>,
     /// Show the Windows speaker icon in the tray instead of the BVM logo.
     pub classic_tray_icon: bool,
     /// The X button and Alt+F4 hide the panel to the tray; off means they quit BVM.
@@ -192,6 +207,9 @@ impl Default for Config {
             move_cursor: true,
             move_cursor_tray: false,
             hide_profiles: false,
+            volume_layout: VolumeLayout::Standard,
+            volume_height: None,
+            devices_height: None,
             classic_tray_icon: false,
             close_to_tray: true,
             favorite_devices: Vec::new(),
@@ -242,6 +260,7 @@ impl Config {
             move_cursor: d.move_cursor,
             move_cursor_tray: d.move_cursor_tray,
             hide_profiles: d.hide_profiles,
+            volume_layout: d.volume_layout,
             switcher_tray: d.switcher_tray,
             switch_mode: d.switch_mode,
             switch_custom: d.switch_custom,

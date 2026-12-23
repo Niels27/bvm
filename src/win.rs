@@ -225,12 +225,31 @@ pub fn place(hwnd: HWND, width_pt: f32, height_pt: f32, pos: Position, last: Opt
 }
 
 /// Resizes the window where it is (after the user dragged it). Sizes are in egui points.
-pub fn resize(hwnd: HWND, width_pt: f32, height_pt: f32) {
+/// With `on_screen` it moves up when it would grow past the taskbar.
+pub fn resize(hwnd: HWND, width_pt: f32, height_pt: f32, on_screen: bool) {
     unsafe {
         let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) as f32 / 96.0;
         let (w, h) = ((width_pt * scale).round() as i32, (height_pt * scale).round() as i32);
-        let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let mut flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let (mut x, mut y) = (0, 0);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if on_screen
+            && let Some([left, top]) = top_left(hwnd)
+            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
+            && top + h > mi.rcWork.bottom
+        {
+            (x, y) = (left, (mi.rcWork.bottom - h).max(mi.rcWork.top));
+            flags &= !SWP_NOMOVE;
+        }
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, flags);
     }
+}
+
+/// The mouse's height on the screen, in pixels.
+pub fn cursor_y() -> i32 {
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    p.y
 }
 
 /// The window's top-left corner in screen pixels.

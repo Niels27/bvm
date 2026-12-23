@@ -9,7 +9,7 @@ use theme::{Skin, accent, bar, bg, card, danger, ink, on_accent, round, shade, s
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
 use crate::devices::{self, DeviceRow};
 use crate::spatial;
-use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SwitchMode, Theme};
+use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SwitchMode, Theme, VolumeLayout};
 use crate::update;
 use crate::win;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
@@ -32,6 +32,8 @@ const DEVICE_ICONS: f32 = 4.0 * ICON + 3.0 * 2.0;
 const ICON: f32 = 22.0;
 const MAX_BODY_HEIGHT: f32 = 504.0;
 const SETTINGS_BODY_HEIGHT: f32 = 700.0;
+/// The Devices list can't be dragged smaller than about one device.
+const MIN_DEVICES_HEIGHT: f32 = 90.0;
 /// Seconds for a bar to glide to a new value (profile switch, outside change).
 const GLIDE: f32 = 0.18;
 
@@ -62,6 +64,37 @@ struct Overlay {
     picking: AtomicBool,
     /// Dragged somewhere this time it's open: keep it there when its height changes. Not saved.
     moved: AtomicBool,
+}
+
+/// Sizes of a row on the Volume tab.
+struct RowSizes {
+    icon: f32,
+    mute: f32,
+    slider: f32,
+    /// Height of the name (if shown) and the bar together.
+    content: f32,
+    /// Space between the name and the bar, between columns, and below the row.
+    name_gap: f32,
+    column_gap: f32,
+    row_gap: f32,
+    /// Space above and below the line under the master volume.
+    line_gaps: [f32; 2],
+}
+
+impl RowSizes {
+    fn of(layout: VolumeLayout) -> Self {
+        match layout {
+            VolumeLayout::Standard => Self {
+                icon: 26.0, mute: 26.0, slider: 18.0, content: 38.0, name_gap: 5.0, column_gap: 10.0, row_gap: 8.0, line_gaps: [2.0, 6.0],
+            },
+            VolumeLayout::Compact => Self {
+                icon: 18.0, mute: 20.0, slider: 16.0, content: 32.0, name_gap: 1.0, column_gap: 9.0, row_gap: 3.0, line_gaps: [1.0, 3.0],
+            },
+            VolumeLayout::Minimal => Self {
+                icon: 13.0, mute: 18.0, slider: 18.0, content: 18.0, name_gap: 0.0, column_gap: 8.0, row_gap: 0.0, line_gaps: [0.0, 1.0],
+            },
+        }
+    }
 }
 
 /// How the panel was opened; the mouse only follows when that way is switched on in Settings.
@@ -194,6 +227,12 @@ pub struct App {
     /// Height the panel wants, from its content only. Deriving it from the current window size
     /// made it flip between two values at fractional scaling (pixel rounding), shaking the window.
     wanted_height: f32,
+    /// While the bottom edge is dragged: the mouse's screen height and the list's height at the start.
+    resizing: Option<(i32, f32)>,
+    /// Measured while drawing: the part of the Volume list up to the line under the master volume,
+    /// and everything in the window that is not the list.
+    master_height: f32,
+    around_list: f32,
     /// Frames rendered; the first is shown by eframe itself, so start-up placement happens on the second.
     frames: u32,
     start_visible: bool,
@@ -280,6 +319,9 @@ impl App {
             apps_list_open: false,
             error_view: (debug_pin().as_deref() == Some("settings"), false, false),
             wanted_height: 300.0,
+            resizing: None,
+            master_height: 60.0,
+            around_list: 110.0,
             frames: 0,
             start_visible,
         };
@@ -326,14 +368,17 @@ impl App {
         Ok(())
     }
 
-    fn texture(&mut self, ctx: &egui::Context, key: &str) -> Option<TextureHandle> {
-        if let Some(t) = self.textures.get(key) {
+    /// `small`: for drawing at less than half the icon's size, where plain scaling looks jagged.
+    fn texture(&mut self, ctx: &egui::Context, key: &str, small: bool) -> Option<TextureHandle> {
+        let name = if small { format!("{key}|small") } else { key.to_string() };
+        if let Some(t) = self.textures.get(&name) {
             return Some(t.clone());
         }
         let icon = self.overlay.shared.icons.lock().unwrap().get(key).cloned()?;
         let img = egui::ColorImage::from_rgba_unmultiplied([icon.size, icon.size], &icon.rgba);
-        let t = ctx.load_texture(key, img, egui::TextureOptions::LINEAR);
-        self.textures.insert(key.to_string(), t.clone());
+        let mipmap_mode = small.then_some(egui::TextureFilter::Nearest);
+        let t = ctx.load_texture(&name, img, egui::TextureOptions { mipmap_mode, ..egui::TextureOptions::LINEAR });
+        self.textures.insert(name, t.clone());
         Some(t)
     }
 
@@ -356,10 +401,11 @@ impl App {
     }
 
     fn mixer(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let (hidden_apps, mut show_hidden, order) = {
+        let (hidden_apps, mut show_hidden, order, layout) = {
             let cfg = self.overlay.shared.config.lock().unwrap();
-            (cfg.hidden_apps.clone(), cfg.show_hidden, cfg.app_order.clone())
+            (cfg.hidden_apps.clone(), cfg.show_hidden, cfg.app_order.clone(), cfg.volume_layout)
         };
+        let top = ui.cursor().top();
         if snap.apps.iter().any(|a| hidden_apps.contains(&a.key)) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if text_link(ui, if show_hidden { "Hide hidden" } else { "Show hidden" }).clicked() {
@@ -372,10 +418,12 @@ impl App {
         }
         if let Some((v, m)) = snap.master {
             let row = AppRow { key: MASTER_KEY.into(), name: "Master volume".into(), volume: v, muted: m };
-            self.row(ui, &row, None, false);
-            ui.add_space(2.0);
+            self.row(ui, &row, None, false, layout);
+            let [above, below] = RowSizes::of(layout).line_gaps;
+            ui.add_space(above);
             ui.separator();
-            ui.add_space(6.0);
+            self.master_height = ui.cursor().top() - top;
+            ui.add_space(below);
         }
         if snap.apps.is_empty() {
             ui.add_space(6.0);
@@ -387,12 +435,12 @@ impl App {
         apps.sort_by_key(|a| order.iter().position(|k| k == &a.key).unwrap_or(usize::MAX));
         let all: Vec<String> = apps.iter().map(|a| a.key.clone()).collect();
         apps.retain(|a| show_hidden || !hidden_apps.contains(&a.key));
-        self.app_list(ui, &apps, &all, &hidden_apps);
+        self.app_list(ui, &apps, &all, &hidden_apps, layout);
     }
 
     /// The app rows, reorderable by dragging an icon. Rows are placed by hand so they can slide
     /// out of the way while one is being carried.
-    fn app_list(&mut self, ui: &mut egui::Ui, apps: &[&AppRow], all: &[String], hidden_apps: &[String]) {
+    fn app_list(&mut self, ui: &mut egui::Ui, apps: &[&AppRow], all: &[String], hidden_apps: &[String], layout: VolumeLayout) {
         if apps.is_empty() {
             return;
         }
@@ -426,15 +474,15 @@ impl App {
             };
             let rect = Rect::from_min_size(area.min + Vec2::new(0.0, y), Vec2::new(area.width(), step));
             if is_carried {
-                let card = Rect::from_min_max(rect.min - Vec2::new(8.0, 4.0), Pos2::new(rect.right() + 6.0, rect.top() + 43.0));
+                let card = Rect::from_min_max(rect.min - Vec2::new(8.0, 4.0), Pos2::new(rect.right() + 6.0, rect.top() + RowSizes::of(layout).content + 5.0));
                 let shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(120) };
                 ui.painter().add(shadow.as_shape(card, round(10)));
                 ui.painter().rect_filled(card, round(10), shade(48));
                 ui.scroll_to_rect(card, None);
             }
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&app.key).max_rect(rect));
-            let icon = self.texture(&ctx, &app.key);
-            self.row(&mut child, app, icon.as_ref(), hidden_apps.contains(&app.key));
+            let icon = self.texture(&ctx, &app.key, layout == VolumeLayout::Minimal);
+            self.row(&mut child, app, icon.as_ref(), hidden_apps.contains(&app.key), layout);
             let measured = child.min_rect().height() + spacing;
             if (measured - self.row_height).abs() > 0.5 {
                 self.row_height = measured;
@@ -463,68 +511,98 @@ impl App {
 
     /// One app: icon, name and value, slim slider with live level, mute button.
     /// Hovering shows an eye after the name to hide it; a hidden row offers "Unhide" there instead.
-    fn row(&mut self, ui: &mut egui::Ui, app: &AppRow, icon: Option<&TextureHandle>, hidden: bool) {
+    /// The smaller layouts put the value after the slider, and Minimal moves the name to the icon's
+    /// hover text and hiding to its right-click menu.
+    fn row(&mut self, ui: &mut egui::Ui, app: &AppRow, icon: Option<&TextureHandle>, hidden: bool, layout: VolumeLayout) {
         let value = self.shown_value(&app.key, app.volume);
         let level = self.levels.get(&app.key).copied().unwrap_or(0.0);
         let is_master = app.key == MASTER_KEY;
+        let sizes = RowSizes::of(layout);
+        let (standard, minimal) = (layout == VolumeLayout::Standard, layout == VolumeLayout::Minimal);
         let mut changed = None;
         let mut toggled = false;
         let mut slider_y = 0.0;
         let mut set_hidden = false;
-        let hovered = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0)));
+        let pct = RichText::new(format!("{}", (value * 100.0).round() as i32)).size(12.0).color(text_dim()).monospace();
+        let hovered = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), sizes.content + 2.0)));
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let icon_at = Rect::from_min_size(ui.cursor().min, Vec2::splat(26.0));
-            app_icon(ui, icon, &app.name, is_master);
+            ui.spacing_mut().item_spacing.x = sizes.column_gap;
+            // Standard lines the icon up with the name; the small icons sit in the middle of the row.
+            let icon_y = if standard { 0.0 } else { (sizes.content - sizes.icon) / 2.0 };
+            let icon_at = Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, icon_y), Vec2::splat(sizes.icon));
+            ui.allocate_ui_with_layout(Vec2::new(sizes.icon, sizes.content), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add_space(icon_y);
+                app_icon(ui, icon, &app.name, is_master, sizes.icon, hidden && minimal);
+            });
             if !is_master {
                 // Grab the icon to move the app up or down the list.
                 let grip = ui.interact(icon_at, egui::Id::unique(("grip", &app.key)), Sense::drag());
                 if grip.drag_started()
                     && let Some(press) = ui.input(|i| i.pointer.press_origin())
                 {
-                    self.drag = Some((app.key.clone(), press.y - icon_at.top()));
+                    self.drag = Some((app.key.clone(), press.y - icon_at.top() + icon_y));
                 }
-                grip.on_hover_cursor(egui::CursorIcon::Grab);
+                let grip = grip.on_hover_cursor(egui::CursorIcon::Grab);
+                if minimal {
+                    let action = if hidden { "Unhide" } else { "Hide" };
+                    let menu = grip.interact(Sense::click());
+                    menu.context_menu(|ui| set_hidden = ui.button(action).clicked());
+                    grip.on_hover_text(format!("{}\nRight-click to {}", app.name, action.to_lowercase()));
+                }
+            } else if minimal {
+                ui.interact(icon_at, egui::Id::unique("master-icon"), Sense::hover()).on_hover_text(&app.name);
             }
-            let mute_w = 26.0;
-            let body_w = ui.available_width() - mute_w - ui.spacing().item_spacing.x;
-            ui.allocate_ui_with_layout(Vec2::new(body_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 5.0;
-                ui.horizontal(|ui| {
-                    ui.set_width(body_w);
-                    let pct = format!("{}", (value * 100.0).round() as i32);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(pct).size(12.0).color(text_dim()).monospace());
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            // Room for what follows the name, so a long name truncates before it.
-                            let room = if is_master { 0.0 } else if hidden { 52.0 } else { 26.0 };
-                            let color = if hidden { text_dim() } else { text() };
-                            ui.scope(|ui| {
-                                ui.set_max_width(ui.available_width() - room);
-                                ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(color)).truncate());
-                            });
-                            if hidden {
-                                let link = egui::Label::new(RichText::new("Unhide").size(11.5).color(accent())).sense(Sense::click());
-                                set_hidden = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                            } else if !is_master {
-                                set_hidden = hide_button(ui, hovered);
+            let pct_w = if standard { 0.0 } else { 23.0 };
+            let columns = if standard { 1.0 } else { 2.0 };
+            let body_w = ui.available_width() - sizes.mute - pct_w - columns * sizes.column_gap;
+            ui.allocate_ui_with_layout(Vec2::new(body_w, sizes.content), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = sizes.name_gap;
+                if !minimal {
+                    ui.spacing_mut().interact_size.y = if standard { ui.spacing().interact_size.y } else { 15.0 };
+                    ui.horizontal(|ui| {
+                        ui.set_width(body_w);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if standard {
+                                ui.label(pct.clone());
                             }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                // Room for what follows the name, so a long name truncates before it.
+                                let room = if is_master { 0.0 } else if hidden { 52.0 } else { 26.0 };
+                                let color = if hidden { text_dim() } else { text() };
+                                ui.scope(|ui| {
+                                    ui.set_max_width(ui.available_width() - room);
+                                    ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(color)).truncate());
+                                });
+                                if hidden {
+                                    let link = egui::Label::new(RichText::new("Unhide").size(11.5).color(accent())).sense(Sense::click());
+                                    set_hidden = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                                } else if !is_master {
+                                    set_hidden = hide_button(ui, hovered);
+                                }
+                            });
                         });
                     });
-                });
-                let (new, handle) = level_slider(ui, &app.name, value, level, app.muted);
+                }
+                let (new, handle) = level_slider(ui, &app.name, value, level, app.muted, sizes.slider);
                 changed = new;
                 slider_y = handle.y;
             });
+            if !standard {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(pct_w, sizes.content), Sense::hover());
+                let at = Rect::from_center_size(Pos2::new(rect.center().x, slider_y), Vec2::new(pct_w, sizes.slider));
+                ui.put(at, |ui: &mut egui::Ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(pct)).response
+                });
+            }
             // On the slider's line, like the device icons.
-            ui.allocate_ui_with_layout(Vec2::new(26.0, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(sizes.mute, sizes.content), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space((slider_y - 13.0 - ui.cursor().top()).max(0.0));
-                toggled = mute_button(ui, app.muted, &app.name, false, 26.0);
+                ui.add_space((slider_y - sizes.mute / 2.0 - ui.cursor().top()).max(0.0));
+                toggled = mute_button(ui, app.muted, &app.name, false, sizes.mute);
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(sizes.row_gap);
 
         if let Some(v) = changed {
             self.overrides.insert(app.key.clone(), (v, Instant::now()));
@@ -652,7 +730,7 @@ impl App {
                     });
                 });
                 if d.enabled {
-                    let (new, handle) = level_slider(ui, &d.name, value, level, d.muted);
+                    let (new, handle) = level_slider(ui, &d.name, value, level, d.muted, 18.0);
                     if let Some(v) = new {
                         self.overrides.insert(key.clone(), (v, Instant::now()));
                         actions.push(Cmd::DeviceVolume(d.id.clone(), v));
@@ -988,6 +1066,14 @@ impl App {
                     .response
                     .on_hover_text("Windows follows the system's light or dark mode and its accent color");
             });
+            ui.horizontal(|ui| {
+                ui.label("Volume layout");
+                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Standard, "Standard");
+                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Compact, "Compact")
+                    .on_hover_text("Smaller icons and tighter rows, with the number after the bar");
+                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Minimal, "Minimal")
+                    .on_hover_text("One line per app, without names. Hover an icon for its name; right-click it to hide the app");
+            });
             if *cfg != before {
                 config::save(&cfg);
             }
@@ -1129,6 +1215,38 @@ impl App {
         });
     }
 
+    /// The bottom edge and corners, which drag the list taller or shorter. `list` is its height now,
+    /// `height` the most it may take.
+    fn resize_edge(&mut self, ui: &mut egui::Ui, list: f32, height: f32) {
+        let window = ui.ctx().content_rect();
+        let corner = Vec2::splat(14.0);
+        let edges = [
+            Rect::from_min_max(Pos2::new(window.left(), window.bottom() - 7.0), window.max),
+            Rect::from_min_size(window.left_bottom() - Vec2::new(0.0, corner.y), corner),
+            Rect::from_min_size(window.max - corner, corner),
+        ];
+        for (i, rect) in edges.into_iter().enumerate() {
+            let edge = ui
+                .interact(rect, ui.scope_id().with(("resize", i)), Sense::drag())
+                .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+            if edge.drag_started() {
+                self.resizing = Some((win::cursor_y(), list));
+                // Keeps the top where it is while the height changes.
+                self.overlay.moved.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Some((from, _)) = self.resizing
+            && !ui.input(|i| i.pointer.primary_down())
+        {
+            self.resizing = None;
+            if win::cursor_y() != from {
+                let mut cfg = self.overlay.shared.config.lock().unwrap();
+                *(if self.devices_tab { &mut cfg.devices_height } else { &mut cfg.volume_height }) = Some(height);
+                config::save(&cfg);
+            }
+        }
+    }
+
     /// The X button and Alt+F4: hide to the tray, or quit if the user turned that off.
     fn close(&mut self) {
         if self.overlay.shared.config.lock().unwrap().close_to_tray {
@@ -1185,6 +1303,7 @@ impl eframe::App for App {
             self.had_focus = false;
             self.windowed_apps = None;
             self.apps_list_open = false;
+            self.resizing = None;
         }
         updates::apply(&self.overlay);
         if let Some(n) = self.overlay.shared.notice.lock().unwrap().take() {
@@ -1303,6 +1422,7 @@ impl eframe::App for App {
                 self.error = None;
                 self.confirm_defaults = false;
                 self.apps_list_open = false;
+                self.resizing = None;
             }
             if let Some(e) = &self.error {
                 ui.set_max_width(WIDTH - 32.0);
@@ -1310,13 +1430,33 @@ impl eframe::App for App {
                 ui.add_space(6.0);
             }
             // Settings may grow taller than the lists, so the default setup fits without a scroll bar.
+            let screen = ui.input(|i| i.viewport().monitor_size).map_or(f32::MAX, |s| s.y);
+            let mut chosen = None;
+            let mut only_master = false;
             let max_body = if self.settings_open && !self.shortcuts_open {
-                let screen = ui.input(|i| i.viewport().monitor_size).map_or(f32::MAX, |s| s.y - 140.0);
-                SETTINGS_BODY_HEIGHT.min(screen)
-            } else {
+                SETTINGS_BODY_HEIGHT.min(screen - 140.0)
+            } else if self.settings_open {
                 MAX_BODY_HEIGHT
+            } else {
+                chosen = {
+                    let cfg = self.overlay.shared.config.lock().unwrap();
+                    if self.devices_tab { cfg.devices_height } else { cfg.volume_height }
+                };
+                let wanted = match self.resizing {
+                    Some((from, list)) => list + (win::cursor_y() - from) as f32 / ui.ctx().pixels_per_point(),
+                    None => chosen.unwrap_or(MAX_BODY_HEIGHT),
+                };
+                let least = if self.devices_tab { MIN_DEVICES_HEIGHT } else { self.master_height };
+                only_master = !self.devices_tab && wanted <= least;
+                // 60: the taskbar and a little air.
+                wanted.min(screen - self.around_list - 60.0).max(least)
             };
-            let out = egui::ScrollArea::vertical().max_height(max_body).auto_shrink([false, true]).show(ui, |ui| {
+            let mut area = egui::ScrollArea::vertical().max_height(max_body).min_scrolled_height(0.0).auto_shrink([false, true]);
+            if only_master {
+                // Nothing but the master volume fits, so the list stays at its top.
+                area = area.vertical_scroll_offset(0.0).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            }
+            let out = area.show(ui, |ui| {
                 // The scroll bar floats in this strip, right of the content.
                 ui.set_max_width(WIDTH - 32.0);
                 if self.settings_open && self.shortcuts_open {
@@ -1330,7 +1470,13 @@ impl eframe::App for App {
                 }
             });
             let above_body = out.inner_rect.top() - ui.min_rect().top();
-            self.wanted_height = above_body + out.content_size.y.min(max_body);
+            let body = out.content_size.y.min(max_body);
+            self.wanted_height = above_body + body;
+            self.around_list = above_body + margin.sum().y;
+            // Only a list that scrolls can be made taller; once resized, it can always be changed back.
+            if !self.settings_open && (out.content_size.y > max_body || chosen.is_some() || self.resizing.is_some()) {
+                self.resize_edge(ui, body, max_body);
+            }
         });
 
         theme::decorate(ui.ctx());
@@ -1341,7 +1487,7 @@ impl eframe::App for App {
             self.overlay.height_bits.store(height.to_bits(), Ordering::Relaxed);
             if self.overlay.shared.visible.load(Ordering::Relaxed) {
                 if self.overlay.moved.load(Ordering::Relaxed) {
-                    win::resize(self.overlay.hwnd(), WIDTH, height);
+                    win::resize(self.overlay.hwnd(), WIDTH, height, self.resizing.is_some());
                 } else {
                     let (pos, last, on_top) = {
                         let c = self.overlay.shared.config.lock().unwrap();
@@ -1364,8 +1510,8 @@ fn debug_pin() -> Option<String> {
 
 /// Slim volume bar. The dim fill is the volume; the bright part inside it is what the app is playing right now.
 /// Returns the new value if the user changed it, and where the handle is drawn.
-fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bool) -> (Option<f32>, Pos2) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click_and_drag());
+fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bool, height: f32) -> (Option<f32>, Pos2) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
     let id = resp.id;
     let mut new = None;
     if let Some(p) = resp.interact_pointer_pos()
@@ -1445,7 +1591,7 @@ fn mute_button(ui: &mut egui::Ui, muted: bool, name: &str, mic: bool, size: f32)
         hover_spot(p, rect, size / 2.0);
     }
     let color = if muted { danger() } else if resp.hovered() { text() } else { text_dim() };
-    if mic { paint_mic(p, rect.center(), color, muted) } else { paint_speaker(p, rect.center(), color, muted) }
+    if mic { paint_mic(p, rect.center(), color, muted) } else { paint_speaker(p, rect.center(), color, muted, (size / ICON).min(1.0)) }
     let tip = if muted { "Unmute" } else { "Mute" };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{tip} {name}")));
     resp.on_hover_text(tip).clicked()
@@ -1595,26 +1741,22 @@ fn paint_mic(p: &egui::Painter, c: Pos2, color: Color32, muted: bool) {
     }
 }
 
-fn paint_speaker(p: &egui::Painter, c: Pos2, color: Color32, muted: bool) {
-    let body = Rect::from_min_max(Pos2::new(c.x - 7.0, c.y - 3.0), Pos2::new(c.x - 3.5, c.y + 3.0));
-    p.rect_filled(body, CornerRadius::same(1), color);
-    let cone = vec![
-        Pos2::new(c.x - 3.5, c.y - 3.0),
-        Pos2::new(c.x + 1.0, c.y - 7.0),
-        Pos2::new(c.x + 1.0, c.y + 7.0),
-        Pos2::new(c.x - 3.5, c.y + 3.0),
-    ];
+/// `k` scales the whole symbol; 1 is about 16 points wide.
+fn paint_speaker(p: &egui::Painter, c: Pos2, color: Color32, muted: bool, k: f32) {
+    let at = |x: f32, y: f32| c + Vec2::new(x, y) * k;
+    p.rect_filled(Rect::from_min_max(at(-7.0, -3.0), at(-3.5, 3.0)), CornerRadius::same(1), color);
+    let cone = vec![at(-3.5, -3.0), at(1.0, -7.0), at(1.0, 7.0), at(-3.5, 3.0)];
     p.add(egui::Shape::convex_polygon(cone, color, Stroke::NONE));
-    let s = Stroke::new(1.6, color);
+    let s = Stroke::new((1.6 * k).max(1.2), color);
     if muted {
-        p.line_segment([Pos2::new(c.x + 4.0, c.y - 3.5), Pos2::new(c.x + 9.0, c.y + 3.5)], s);
-        p.line_segment([Pos2::new(c.x + 9.0, c.y - 3.5), Pos2::new(c.x + 4.0, c.y + 3.5)], s);
+        p.line_segment([at(4.0, -3.5), at(9.0, 3.5)], s);
+        p.line_segment([at(9.0, -3.5), at(4.0, 3.5)], s);
     } else {
         for r in [5.0f32, 8.5] {
             let pts: Vec<Pos2> = (-4..=4)
                 .map(|i| {
                     let a = i as f32 * 0.16;
-                    Pos2::new(c.x + 1.0 + r * a.cos(), c.y + r * a.sin())
+                    at(1.0 + r * a.cos(), r * a.sin())
                 })
                 .collect();
             p.add(egui::Shape::line(pts, s));
@@ -1622,21 +1764,28 @@ fn paint_speaker(p: &egui::Painter, c: Pos2, color: Color32, muted: bool) {
     }
 }
 
-fn app_icon(ui: &mut egui::Ui, icon: Option<&TextureHandle>, name: &str, is_master: bool) {
-    let size = Vec2::splat(26.0);
+fn app_icon(ui: &mut egui::Ui, icon: Option<&TextureHandle>, name: &str, is_master: bool, size: f32, faded: bool) {
+    let k = size / 26.0;
     match icon {
         Some(t) => {
-            ui.add(egui::Image::new((t.id(), size)));
+            let tint = if faded { Color32::WHITE.gamma_multiply(0.4) } else { Color32::WHITE };
+            ui.add(egui::Image::new((t.id(), Vec2::splat(size))).tint(tint));
         }
         None => {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, round(7), shade(52));
+            // At the smallest size the speaker needs the tile's room to stay readable.
+            let bare = is_master && k < 0.6;
+            if !bare {
+                p.rect_filled(rect, round((7.0 * k).round() as u8), shade(52));
+            }
             if is_master {
-                paint_speaker(p, rect.center() + Vec2::new(-1.0, 0.0), text(), false);
+                let k = if bare { 0.8 } else { k };
+                paint_speaker(p, rect.center() + Vec2::new(-k, 0.0), text(), false, k);
             } else {
                 let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), text());
+                let color = if faded { text_dim() } else { text() };
+                p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional((13.0 * k).max(9.0)), color);
             }
         }
     }
