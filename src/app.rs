@@ -91,7 +91,7 @@ impl RowSizes {
                 icon: 18.0, mute: 20.0, slider: 16.0, content: 32.0, name_gap: 1.0, column_gap: 9.0, row_gap: 3.0, line_gaps: [1.0, 3.0],
             },
             VolumeLayout::Minimal => Self {
-                icon: 13.0, mute: 18.0, slider: 18.0, content: 18.0, name_gap: 0.0, column_gap: 8.0, row_gap: 0.0, line_gaps: [0.0, 1.0],
+                icon: 15.0, mute: 18.0, slider: 18.0, content: 18.0, name_gap: 0.0, column_gap: 8.0, row_gap: 0.0, line_gaps: [0.0, 1.0],
             },
         }
     }
