@@ -79,19 +79,20 @@ struct RowSizes {
     row_gap: f32,
     /// Space above and below the line under the master volume.
     line_gaps: [f32; 2],
+    /// How far the icon sticks out left of the column.
+    icon_out: f32,
 }
 
 impl RowSizes {
     fn of(layout: VolumeLayout) -> Self {
         match layout {
             VolumeLayout::Standard => Self {
-                icon: 26.0, mute: 26.0, slider: 18.0, content: 38.0, name_gap: 5.0, column_gap: 10.0, row_gap: 8.0, line_gaps: [2.0, 6.0],
+                icon: 19.0, mute: 21.0, slider: 16.0, content: 34.0, name_gap: 3.0, column_gap: 9.0, row_gap: 3.0, line_gaps: [1.0, 3.0],
+                icon_out: 2.0,
             },
-            VolumeLayout::Compact => Self {
-                icon: 18.0, mute: 20.0, slider: 16.0, content: 32.0, name_gap: 1.0, column_gap: 9.0, row_gap: 3.0, line_gaps: [1.0, 3.0],
-            },
-            VolumeLayout::Minimal => Self {
+            VolumeLayout::OneLine => Self {
                 icon: 15.0, mute: 18.0, slider: 18.0, content: 18.0, name_gap: 0.0, column_gap: 8.0, row_gap: 0.0, line_gaps: [0.0, 1.0],
+                icon_out: 0.0,
             },
         }
     }
@@ -481,7 +482,7 @@ impl App {
                 ui.scroll_to_rect(card, None);
             }
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&app.key).max_rect(rect));
-            let icon = self.texture(&ctx, &app.key, layout == VolumeLayout::Minimal);
+            let icon = self.texture(&ctx, &app.key, layout == VolumeLayout::OneLine);
             self.row(&mut child, app, icon.as_ref(), hidden_apps.contains(&app.key), layout);
             let measured = child.min_rect().height() + spacing;
             if (measured - self.row_height).abs() > 0.5 {
@@ -509,16 +510,15 @@ impl App {
         }
     }
 
-    /// One app: icon, name and value, slim slider with live level, mute button.
+    /// One app: icon, name above a slim slider with live level, value, mute button.
     /// Hovering shows an eye after the name to hide it; a hidden row offers "Unhide" there instead.
-    /// The smaller layouts put the value after the slider, and Minimal moves the name to the icon's
-    /// hover text and hiding to its right-click menu.
+    /// The one-line layout moves the name to the icon's hover text and hiding to its right-click menu.
     fn row(&mut self, ui: &mut egui::Ui, app: &AppRow, icon: Option<&TextureHandle>, hidden: bool, layout: VolumeLayout) {
         let value = self.shown_value(&app.key, app.volume);
         let level = self.levels.get(&app.key).copied().unwrap_or(0.0);
         let is_master = app.key == MASTER_KEY;
         let sizes = RowSizes::of(layout);
-        let (standard, minimal) = (layout == VolumeLayout::Standard, layout == VolumeLayout::Minimal);
+        let one_line = layout == VolumeLayout::OneLine;
         let mut changed = None;
         let mut toggled = false;
         let mut slider_y = 0.0;
@@ -527,13 +527,10 @@ impl App {
         let hovered = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), sizes.content + 2.0)));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = sizes.column_gap;
-            // Standard lines the icon up with the name; the small icons sit in the middle of the row.
-            let icon_y = if standard { 0.0 } else { (sizes.content - sizes.icon) / 2.0 };
-            let icon_at = Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, icon_y), Vec2::splat(sizes.icon));
-            ui.allocate_ui_with_layout(Vec2::new(sizes.icon, sizes.content), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.add_space(icon_y);
-                app_icon(ui, icon, &app.name, is_master, sizes.icon, hidden && minimal);
-            });
+            let icon_y = (sizes.content - sizes.icon) / 2.0;
+            let icon_at = Rect::from_min_size(ui.cursor().min + Vec2::new(-sizes.icon_out, icon_y), Vec2::splat(sizes.icon));
+            ui.allocate_exact_size(Vec2::new(sizes.icon - sizes.icon_out, sizes.content), Sense::hover());
+            app_icon(ui, icon_at, icon, &app.name, is_master, hidden && one_line);
             if !is_master {
                 // Grab the icon to move the app up or down the list.
                 let grip = ui.interact(icon_at, egui::Id::unique(("grip", &app.key)), Sense::drag());
@@ -543,58 +540,48 @@ impl App {
                     self.drag = Some((app.key.clone(), press.y - icon_at.top() + icon_y));
                 }
                 let grip = grip.on_hover_cursor(egui::CursorIcon::Grab);
-                if minimal {
+                if one_line {
                     let action = if hidden { "Unhide" } else { "Hide" };
                     let menu = grip.interact(Sense::click());
                     menu.context_menu(|ui| set_hidden = ui.button(action).clicked());
                     grip.on_hover_text(format!("{}\nRight-click to {}", app.name, action.to_lowercase()));
                 }
-            } else if minimal {
+            } else if one_line {
                 ui.interact(icon_at, egui::Id::unique("master-icon"), Sense::hover()).on_hover_text(&app.name);
             }
-            let pct_w = if standard { 0.0 } else { 23.0 };
-            let columns = if standard { 1.0 } else { 2.0 };
-            let body_w = ui.available_width() - sizes.mute - pct_w - columns * sizes.column_gap;
+            let pct_w = 23.0;
+            let body_w = ui.available_width() - sizes.mute - pct_w - 2.0 * sizes.column_gap;
             ui.allocate_ui_with_layout(Vec2::new(body_w, sizes.content), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = sizes.name_gap;
-                if !minimal {
-                    ui.spacing_mut().interact_size.y = if standard { ui.spacing().interact_size.y } else { 15.0 };
+                if !one_line {
+                    ui.spacing_mut().interact_size.y = 15.0;
                     ui.horizontal(|ui| {
                         ui.set_width(body_w);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if standard {
-                                ui.label(pct.clone());
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                // Room for what follows the name, so a long name truncates before it.
-                                let room = if is_master { 0.0 } else if hidden { 52.0 } else { 26.0 };
-                                let color = if hidden { text_dim() } else { text() };
-                                ui.scope(|ui| {
-                                    ui.set_max_width(ui.available_width() - room);
-                                    ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(color)).truncate());
-                                });
-                                if hidden {
-                                    let link = egui::Label::new(RichText::new("Unhide").size(11.5).color(accent())).sense(Sense::click());
-                                    set_hidden = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                                } else if !is_master {
-                                    set_hidden = hide_button(ui, hovered);
-                                }
-                            });
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        // Room for what follows the name, so a long name truncates before it.
+                        let room = if is_master { 0.0 } else if hidden { 52.0 } else { 26.0 };
+                        let color = if hidden { text_dim() } else { text() };
+                        ui.scope(|ui| {
+                            ui.set_max_width(ui.available_width() - room);
+                            ui.add(egui::Label::new(RichText::new(&app.name).size(13.0).color(color)).truncate());
                         });
+                        if hidden {
+                            let link = egui::Label::new(RichText::new("Unhide").size(11.5).color(accent())).sense(Sense::click());
+                            set_hidden = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        } else if !is_master {
+                            set_hidden = hide_button(ui, hovered);
+                        }
                     });
                 }
                 let (new, handle) = level_slider(ui, &app.name, value, level, app.muted, sizes.slider);
                 changed = new;
                 slider_y = handle.y;
             });
-            if !standard {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(pct_w, sizes.content), Sense::hover());
-                let at = Rect::from_center_size(Pos2::new(rect.center().x, slider_y), Vec2::new(pct_w, sizes.slider));
-                ui.put(at, |ui: &mut egui::Ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(pct)).response
-                });
-            }
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pct_w, sizes.content), Sense::hover());
+            let at = Rect::from_center_size(Pos2::new(rect.center().x, slider_y), Vec2::new(pct_w, sizes.slider));
+            ui.put(at, |ui: &mut egui::Ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(pct)).response
+            });
             // On the slider's line, like the device icons.
             ui.allocate_ui_with_layout(Vec2::new(sizes.mute, sizes.content), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -976,9 +963,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Volume layout");
                 ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Standard, "Standard");
-                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Compact, "Compact")
-                    .on_hover_text("Smaller icons and tighter rows, with the number after the bar");
-                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Minimal, "Minimal")
+                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::OneLine, "Compact")
                     .on_hover_text("One line per app, without names. Hover an icon for its name; right-click it to hide the app");
             });
             ui.checkbox(&mut cfg.hide_profiles, "Hide profile buttons")
@@ -1760,15 +1745,14 @@ fn paint_speaker(p: &egui::Painter, c: Pos2, color: Color32, muted: bool, k: f32
     }
 }
 
-fn app_icon(ui: &mut egui::Ui, icon: Option<&TextureHandle>, name: &str, is_master: bool, size: f32, faded: bool) {
-    let k = size / 26.0;
+fn app_icon(ui: &egui::Ui, rect: Rect, icon: Option<&TextureHandle>, name: &str, is_master: bool, faded: bool) {
+    let k = rect.width() / 26.0;
     match icon {
         Some(t) => {
             let tint = if faded { Color32::WHITE.gamma_multiply(0.4) } else { Color32::WHITE };
-            ui.add(egui::Image::new((t.id(), Vec2::splat(size))).tint(tint));
+            egui::Image::new((t.id(), rect.size())).tint(tint).paint_at(ui, rect);
         }
         None => {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
             let p = ui.painter();
             // At the smallest size the speaker needs the tile's room to stay readable.
             let bare = is_master && k < 0.6;

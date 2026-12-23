@@ -108,14 +108,16 @@ impl Theme {
 pub enum VolumeLayout {
     #[default]
     Standard,
-    /// Smaller icons and tighter rows, with the number after the bar.
-    Compact,
-    /// One line per app, without names.
-    Minimal,
+    /// "Compact" in Settings: one line per app, without names.
+    OneLine,
 }
 
-/// A theme this version doesn't have must not make the whole file, saved volumes included, invalid.
-fn known_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Theme, D::Error> {
+/// A theme or layout this version doesn't have must not make the whole file, saved volumes included, invalid.
+fn known_or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
     let name = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(name).unwrap_or_default())
 }
@@ -150,6 +152,7 @@ pub struct Config {
     /// The same when it opens from the tray icon or its menu.
     pub move_cursor_tray: bool,
     pub hide_profiles: bool,
+    #[serde(deserialize_with = "known_or_default")]
     pub volume_layout: VolumeLayout,
     /// Height of the lists in points, once the user dragged the panel's bottom edge.
     pub volume_height: Option<f32>,
@@ -183,7 +186,7 @@ pub struct Config {
     pub collapsed_inputs: bool,
     /// Ask GitHub once a day whether there is a newer release.
     pub check_updates: bool,
-    #[serde(deserialize_with = "known_theme")]
+    #[serde(deserialize_with = "known_or_default")]
     pub theme: Theme,
     /// The panel stays above other windows, and closes when you click elsewhere.
     pub always_on_top: bool,
@@ -414,6 +417,13 @@ mod tests {
         let reset = c.with_default_settings();
         assert_eq!((reset.theme, reset.close_to_tray), (Theme::Dark, true));
         assert_eq!((&reset.hotkey, &reset.rules), (&c.hotkey, &c.rules));
+    }
+
+    #[test]
+    fn unknown_layout_keeps_the_rest() {
+        let c = parse(r#"{"volume_layout":"Compact","hotkey":"F9"}"#);
+        assert_eq!((c.volume_layout, c.hotkey.as_str()), (VolumeLayout::Standard, "F9"));
+        assert_eq!(parse(r#"{"volume_layout":"OneLine"}"#).volume_layout, VolumeLayout::OneLine);
     }
 
     #[test]
