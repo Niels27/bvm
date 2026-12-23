@@ -949,19 +949,6 @@ impl App {
                 quit(&self.overlay.shared);
             }
         }
-        ui.add_space(gap);
-
-        heading(ui, "Profiles");
-        {
-            let mut cfg = self.overlay.shared.config.lock().unwrap();
-            if ui
-                .checkbox(&mut cfg.hide_profiles, "Hide profile buttons")
-                .on_hover_text("Hides the A to E profile buttons on the Volume tab")
-                .changed()
-            {
-                config::save(&cfg);
-            }
-        }
         ui.add_space(6.0);
         ui.label(RichText::new("Link an app to a profile").size(12.0).color(text_dim()))
             .on_hover_text("While the app runs, its profile is active. When it closes, your previous profile comes back.");
@@ -969,7 +956,54 @@ impl App {
         self.rules(ui);
         ui.add_space(gap);
 
-        heading(ui, "Icons");
+        heading(ui, "Appearance");
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            let before = cfg.clone();
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                egui::ComboBox::from_id_salt("theme")
+                    .selected_text(cfg.theme.label())
+                    .height(400.0)
+                    .show_ui(ui, |ui| {
+                        for t in Theme::ALL {
+                            ui.selectable_value(&mut cfg.theme, t, t.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Windows follows the system's light or dark mode and its accent color");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Volume layout");
+                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Standard, "Standard");
+                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Compact, "Compact")
+                    .on_hover_text("Smaller icons and tighter rows, with the number after the bar");
+                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Minimal, "Minimal")
+                    .on_hover_text("One line per app, without names. Hover an icon for its name; right-click it to hide the app");
+            });
+            ui.checkbox(&mut cfg.hide_profiles, "Hide profile buttons")
+                .on_hover_text("Hides the A to E profile buttons on the Volume tab");
+            if *cfg != before {
+                config::save(&cfg);
+            }
+        }
+        ui.add_space(gap);
+
+        heading(ui, "System");
+        {
+            let mut cfg = self.overlay.shared.config.lock().unwrap();
+            let before = cfg.clone();
+            if ui.checkbox(&mut self.autostart, "Start with Windows").changed()
+                && let Err(e) = win::set_autostart(self.autostart)
+            {
+                self.error = Some(format!("Couldn't change start-up setting: {e}"));
+                self.autostart = win::autostart_enabled();
+            }
+            ui.checkbox(&mut cfg.close_to_tray, "Closing minimizes to tray").on_hover_text("Turn off to quit BVM when you close it");
+            if *cfg != before {
+                config::save(&cfg);
+            }
+        }
         {
             let outputs: Vec<DeviceRow> = {
                 let snap = self.overlay.shared.snapshot.lock().unwrap();
@@ -1025,7 +1059,6 @@ impl App {
         {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
             let before = cfg.clone();
-            ui.checkbox(&mut cfg.close_to_tray, "Closing minimizes to tray").on_hover_text("Turn off to quit BVM when you close it");
             if let Some(tex) = classic_icon {
                 ui.horizontal(|ui| {
                     if ui.checkbox(&mut cfg.classic_tray_icon, "Use the classic Windows volume icon in the tray").changed() {
@@ -1034,46 +1067,9 @@ impl App {
                     ui.add(egui::Image::new((tex.id(), Vec2::splat(18.0))).tint(if theme::light() { text() } else { Color32::WHITE }));
                 });
             }
-            if *cfg != before {
-                config::save(&cfg);
-            }
-        }
-        ui.add_space(gap);
-
-        heading(ui, "Windows");
-        {
-            let mut cfg = self.overlay.shared.config.lock().unwrap();
-            let before = cfg.clone();
             ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel").on_hover_text(
                 "What the ⚙ on a device opens. Off: the modern Windows Settings page. On: the old (legacy) Sound window",
             );
-            if ui.checkbox(&mut self.autostart, "Start with Windows").changed()
-                && let Err(e) = win::set_autostart(self.autostart)
-            {
-                self.error = Some(format!("Couldn't change start-up setting: {e}"));
-                self.autostart = win::autostart_enabled();
-            }
-            ui.horizontal(|ui| {
-                ui.label("Theme");
-                egui::ComboBox::from_id_salt("theme")
-                    .selected_text(cfg.theme.label())
-                    .height(400.0)
-                    .show_ui(ui, |ui| {
-                        for t in Theme::ALL {
-                            ui.selectable_value(&mut cfg.theme, t, t.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Windows follows the system's light or dark mode and its accent color");
-            });
-            ui.horizontal(|ui| {
-                ui.label("Volume layout");
-                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Standard, "Standard");
-                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Compact, "Compact")
-                    .on_hover_text("Smaller icons and tighter rows, with the number after the bar");
-                ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Minimal, "Minimal")
-                    .on_hover_text("One line per app, without names. Hover an icon for its name; right-click it to hide the app");
-            });
             if *cfg != before {
                 config::save(&cfg);
             }
