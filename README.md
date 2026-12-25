@@ -15,6 +15,10 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 | --- | --- |
 | ![Settings](docs/settings.png) | ![Shortcut list with keys for muting and switching output](docs/shortcuts.png) |
 
+| See-through background with blur |
+| --- |
+| ![Volume tab over a sunset landscape that shows blurred through its background](docs/blur.png) |
+
 ## Compared with the Windows mixer
 
 - Opens with one shortcut, on top of the program you are in.
