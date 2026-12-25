@@ -24,6 +24,7 @@ BVM is a Windows tray app for people who change audio settings often and don't w
 - Lets you hide apps and drag the rest into your own order.
 - A compact layout that fits each app on one line.
 - Nine themes: your Windows mode and accent color, dark, light, five colors and true black.
+- An adjustable see-through background; text and controls stay solid.
 
 ## Features
 

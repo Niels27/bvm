@@ -385,12 +385,79 @@ pub fn decorate(ctx: &egui::Context) {
     });
 }
 
+/// The color the window is cleared to.
+pub fn window_fill(opacity: f32) -> Color32 {
+    // Aero's sky covers everything; a second layer behind it would make it less see-through than asked.
+    if current().skin == Skin::Aero && opacity < 1.0 { Color32::TRANSPARENT } else { bg().gamma_multiply(opacity) }
+}
+
+/// Outlines text and line icons in the background color as the background fades, so they stay readable
+/// over anything. Those on a solid surface, such as a button, already have a background. Popups are solid.
+pub fn outline(ctx: &egui::Context, opacity: f32) {
+    if opacity >= 1.0 {
+        return;
+    }
+    let color = bg().gamma_multiply(((1.0 - opacity) * 1.5).min(1.0) * 0.5);
+    ctx.graphics_mut(|graphics| {
+        let Some(list) = graphics.get_mut(egui::LayerId::background()) else { return };
+        let mut solid = Vec::new();
+        for i in 0..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |c| outline_shape(&mut c.shape, color, &mut solid));
+        }
+    });
+}
+
+/// `solid` collects the opaque rectangles painted so far.
+fn outline_shape(shape: &mut Shape, color: Color32, solid: &mut Vec<Rect>) {
+    let mut halo = match shape {
+        Shape::Vec(shapes) => return shapes.iter_mut().for_each(|s| outline_shape(s, color, solid)),
+        Shape::Rect(r) => {
+            if r.fill.is_opaque() {
+                solid.push(r.rect);
+            }
+            return;
+        }
+        Shape::Text(t) => {
+            let mut t = t.clone();
+            t.override_text_color = Some(color);
+            Shape::Text(t)
+        }
+        Shape::Path(_) | Shape::LineSegment { .. } => {
+            let mut s = shape.clone();
+            egui::epaint::shape_transform::adjust_colors(&mut s, move |c| {
+                if *c != Color32::TRANSPARENT {
+                    *c = color;
+                }
+            });
+            s
+        }
+        _ => return,
+    };
+    let area = shape.visual_bounding_rect();
+    let separator = !matches!(shape, Shape::Text(_)) && area.width() > 60.0;
+    if separator || !area.is_finite() || solid.iter().any(|r| r.contains(area.center())) {
+        return;
+    }
+    let mut parts = Vec::with_capacity(9);
+    let mut at = Vec2::ZERO;
+    for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+        let to = Vec2::new(x, y);
+        halo.translate(to - at);
+        at = to;
+        parts.push(halo.clone());
+    }
+    parts.push(std::mem::replace(shape, Shape::Noop));
+    *shape = Shape::Vec(parts);
+}
+
 /// What lies behind everything: Retro's window border, Aero's sky, meadow and bubbles.
-pub fn backdrop(p: &egui::Painter, area: Rect) {
+pub fn backdrop(p: &egui::Painter, area: Rect, opacity: f32) {
     match current().skin {
         Skin::Flat => {}
         Skin::Retro => p.extend(bevel(area, false)),
         Skin::Aero => {
+            let mut p = p.clone();
+            p.multiply_opacity(opacity);
             let sky = Color32::from_rgb(150, 205, 248);
             let haze = Color32::from_rgb(236, 249, 255);
             let meadow = Color32::from_rgb(186, 230, 160);
@@ -418,6 +485,8 @@ pub fn title_bar(ui: &mut egui::Ui, width: f32) {
     }
     let bar = Rect::from_min_size(Pos2::new(3.0, 3.0), Vec2::new(width - 6.0, 20.0));
     let (navy, sky) = (Color32::from_rgb(0, 0, 128), Color32::from_rgb(16, 132, 208));
+    // Marks the area as solid for `outline`.
+    ui.painter().rect_filled(bar, CornerRadius::ZERO, navy);
     ui.painter().add(gradient(bar, [navy, sky, sky, navy]));
     let at = bar.left_center() + Vec2::new(6.0, 0.0);
     ui.painter().text(at, egui::Align2::LEFT_CENTER, crate::TITLE, egui::FontId::proportional(12.5), Color32::WHITE);

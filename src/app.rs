@@ -31,7 +31,7 @@ const DEVICE_ICONS: f32 = 4.0 * ICON + 3.0 * 2.0;
 /// Size of the small round icon buttons in device rows.
 const ICON: f32 = 22.0;
 const MAX_BODY_HEIGHT: f32 = 504.0;
-const SETTINGS_BODY_HEIGHT: f32 = 700.0;
+const SETTINGS_BODY_HEIGHT: f32 = 730.0;
 /// The Devices list can't be dragged smaller than about one device.
 const MIN_DEVICES_HEIGHT: f32 = 90.0;
 /// Seconds for a bar to glide to a new value (profile switch, outside change).
@@ -217,6 +217,8 @@ pub struct App {
     had_focus: bool,
     autostart: bool,
     error: Option<String>,
+    /// Appearance was changed but not written to disk yet.
+    unsaved: bool,
     new_rule_exe: String,
     new_rule_profile: usize,
     /// Programs with a window, listed when the user adds a rule; loaded when the menu first opens.
@@ -314,6 +316,7 @@ impl App {
             had_focus: false,
             autostart: win::autostart_enabled(),
             error: None,
+            unsaved: false,
             new_rule_exe: String::new(),
             new_rule_profile: 1,
             windowed_apps: None,
@@ -573,7 +576,7 @@ impl App {
                         }
                     });
                 }
-                let (new, handle) = level_slider(ui, &app.name, value, level, app.muted, sizes.slider);
+                let (new, handle) = level_slider(ui, &format!("{} volume", app.name), value, level, app.muted, sizes.slider);
                 changed = new;
                 slider_y = handle.y;
             });
@@ -717,7 +720,7 @@ impl App {
                     });
                 });
                 if d.enabled {
-                    let (new, handle) = level_slider(ui, &d.name, value, level, d.muted, 18.0);
+                    let (new, handle) = level_slider(ui, &format!("{} volume", d.name), value, level, d.muted, 18.0);
                     if let Some(v) = new {
                         self.overrides.insert(key.clone(), (v, Instant::now()));
                         actions.push(Cmd::DeviceVolume(d.id.clone(), v));
@@ -961,6 +964,17 @@ impl App {
                     .on_hover_text("Windows follows the system's light or dark mode and its accent color");
             });
             ui.horizontal(|ui| {
+                ui.label("Transparency").on_hover_text("How much of what is behind the panel shows through its background");
+                let value = f32::from(cfg.transparency) / 100.0;
+                ui.scope(|ui| {
+                    ui.set_max_width(180.0);
+                    if let (Some(v), _) = level_slider(ui, "Transparency", value, 1.0, false, 18.0) {
+                        cfg.transparency = (v * 100.0).round() as u8;
+                    }
+                });
+                ui.label(RichText::new(format!("{}%", cfg.transparency)).color(text_dim()));
+            });
+            ui.horizontal(|ui| {
                 ui.label("Volume layout");
                 ui.radio_value(&mut cfg.volume_layout, VolumeLayout::Standard, "Standard");
                 ui.radio_value(&mut cfg.volume_layout, VolumeLayout::OneLine, "Compact")
@@ -968,8 +982,11 @@ impl App {
             });
             ui.checkbox(&mut cfg.hide_profiles, "Hide profile buttons")
                 .on_hover_text("Hides the A to E profile buttons on the Volume tab");
-            if *cfg != before {
+            // Saved once the mouse lets go, so dragging the slider doesn't rewrite the file every frame.
+            self.unsaved |= *cfg != before;
+            if self.unsaved && !ui.input(|i| i.pointer.any_down()) {
                 config::save(&cfg);
+                self.unsaved = false;
             }
         }
         ui.add_space(gap);
@@ -1243,7 +1260,7 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        bg().to_normalized_gamma_f32()
+        theme::window_fill(self.overlay.shared.config.lock().unwrap().opacity()).to_normalized_gamma_f32()
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1325,10 +1342,13 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.overlay.shared.snapshot.lock().unwrap().clone();
-        let hide_profiles = self.overlay.shared.config.lock().unwrap().hide_profiles;
+        let (hide_profiles, opacity) = {
+            let cfg = self.overlay.shared.config.lock().unwrap();
+            (cfg.hide_profiles, cfg.opacity())
+        };
         // The narrow right margin lets the list's scroll bar sit near the window edge.
         let margin = egui::Margin { left: 16, right: 3, top: 14, bottom: 8 };
-        theme::backdrop(ui.painter(), ui.max_rect());
+        theme::backdrop(ui.painter(), ui.max_rect(), opacity);
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_width(WIDTH - 19.0);
             theme::title_bar(ui, WIDTH);
@@ -1461,6 +1481,7 @@ impl eframe::App for App {
         });
 
         theme::decorate(ui.ctx());
+        theme::outline(ui.ctx(), opacity);
 
         // Fit the window to its content.
         let height = (self.wanted_height + margin.sum().y).ceil();
@@ -1560,7 +1581,7 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
         p.rect_stroke(track.expand(3.0), round(6), Stroke::new(1.0, accent()), egui::StrokeKind::Outside);
     }
     let pct = (target * 100.0).round() as f64;
-    resp.widget_info(|| egui::WidgetInfo::slider(true, pct, format!("{name} volume")));
+    resp.widget_info(|| egui::WidgetInfo::slider(true, pct, name));
     (new, handle.center())
 }
 

@@ -64,6 +64,8 @@ fn main() {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_decorations(false)
+            // Can only be asked for up front; the Transparency setting decides how much shows through.
+            .with_transparent(true)
             .with_taskbar(false)
             .with_always_on_top()
             .with_resizable(false)

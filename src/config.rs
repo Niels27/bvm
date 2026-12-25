@@ -112,7 +112,7 @@ pub enum VolumeLayout {
     OneLine,
 }
 
-/// A theme or layout this version doesn't have must not make the whole file, saved volumes included, invalid.
+/// A value this version doesn't have must not make the whole file, saved volumes included, invalid.
 fn known_or_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -188,6 +188,9 @@ pub struct Config {
     pub check_updates: bool,
     #[serde(deserialize_with = "known_or_default")]
     pub theme: Theme,
+    /// How see-through the panel's background is, in percent. Text, icons and controls stay solid.
+    #[serde(deserialize_with = "known_or_default")]
+    pub transparency: u8,
     /// The panel stays above other windows, and closes when you click elsewhere.
     pub always_on_top: bool,
     /// Index into `profiles` of the active profile.
@@ -232,6 +235,7 @@ impl Default for Config {
             always_on_top: true,
             check_updates: true,
             theme: Theme::Dark,
+            transparency: 0,
             collapsed_outputs: false,
             collapsed_inputs: false,
             profile: 0,
@@ -271,9 +275,15 @@ impl Config {
             classic_tray_icon: d.classic_tray_icon,
             legacy_sound_settings: d.legacy_sound_settings,
             theme: d.theme,
+            transparency: d.transparency,
             check_updates: d.check_updates,
             ..self.clone()
         }
+    }
+
+    /// The background's opacity, 0.0..=1.0.
+    pub fn opacity(&self) -> f32 {
+        1.0 - f32::from(self.transparency) / 100.0
     }
 
     /// The outputs a switch cycles through; empty means all of them.
@@ -292,6 +302,7 @@ impl Config {
             self.profiles[0] = std::mem::take(&mut self.apps);
         }
         self.profile = self.profile.min(PROFILES - 1);
+        self.transparency = self.transparency.min(100);
         self.rule_return = self.rule_return.filter(|&p| p < PROFILES);
         self.rules.retain(|r| r.profile < PROFILES && !r.exe.is_empty());
         for r in &mut self.rules {
@@ -435,6 +446,8 @@ mod tests {
 
     #[test]
     fn bad_values_are_clamped() {
+        assert_eq!(parse(r#"{"transparency":140}"#).opacity(), 0.0);
+        assert_eq!(parse(r#"{"transparency":-5}"#).opacity(), 1.0);
         let c = parse(r#"{"profile":9,"rule_return":7,"rules":[{"exe":" Game.EXE ","profile":1},{"exe":"x.exe","profile":8}]}"#);
         assert_eq!(c.profile, PROFILES - 1);
         assert_eq!(c.rule_return, None);
