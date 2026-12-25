@@ -244,8 +244,8 @@ impl Default for Config {
             always_on_top: true,
             check_updates: true,
             theme: Theme::Dark,
-            transparency: 0,
-            blur: false,
+            transparency: 30,
+            blur: true,
             blur_strength: 50,
             collapsed_outputs: false,
             collapsed_inputs: false,
@@ -465,9 +465,9 @@ mod tests {
 
     #[test]
     fn a_solid_background_is_not_blurred() {
-        assert_eq!(parse(r#"{"blur":true}"#).blur(), None);
-        assert_eq!(parse(r#"{"blur":true,"transparency":40,"blur_strength":80}"#).blur(), Some(0.8));
-        assert_eq!(parse(r#"{"transparency":40}"#).blur(), None);
+        assert_eq!(parse(r#"{"transparency":0}"#).blur(), None);
+        assert_eq!(parse(r#"{"transparency":40,"blur_strength":80}"#).blur(), Some(0.8));
+        assert_eq!(parse(r#"{"blur":false}"#).blur(), None);
     }
 
     #[test]

@@ -886,7 +886,10 @@ impl App {
         })();
         if let Err(e) = result {
             crate::log(&format!("blur: {e}"));
-            self.error = Some("Couldn't blur the background. This needs Windows 11.".into());
+            // On by default, so only someone looking at the setting needs to hear about it.
+            if self.settings_open {
+                self.error = Some("Couldn't blur the background. This needs Windows 11.".into());
+            }
             self.overlay.shared.config.lock().unwrap().blur = false;
         }
     }
