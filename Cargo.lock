@@ -434,7 +434,9 @@ dependencies = [
  "serde_json",
  "tray-icon",
  "windows 0.101.0",
+ "windows-collections 0.101.0",
  "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
  "winresource",
 ]
 

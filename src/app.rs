@@ -7,6 +7,7 @@ use shortcut_screen::Capture;
 use theme::{Skin, accent, bar, bg, card, danger, ink, on_accent, round, shade, strong, text, text_dim, track, warning};
 
 use crate::audio::{AppRow, Cmd, MASTER_KEY, Shared, Snapshot, device_key};
+use crate::blur::Blur;
 use crate::devices::{self, DeviceRow};
 use crate::spatial;
 use crate::config::{self, Action, PROFILE_NAMES, PROFILES, Position, Rule, SwitchMode, Theme, VolumeLayout};
@@ -217,6 +218,10 @@ pub struct App {
     had_focus: bool,
     autostart: bool,
     error: Option<String>,
+    /// Made when first needed.
+    blur: Option<Blur>,
+    /// What the blur was last set to.
+    blur_applied: Option<f32>,
     /// Appearance was changed but not written to disk yet.
     unsaved: bool,
     new_rule_exe: String,
@@ -316,6 +321,8 @@ impl App {
             had_focus: false,
             autostart: win::autostart_enabled(),
             error: None,
+            blur: None,
+            blur_applied: None,
             unsaved: false,
             new_rule_exe: String::new(),
             new_rule_profile: 1,
@@ -862,6 +869,28 @@ impl App {
         reset
     }
 
+    /// Brings the blur behind the panel in line with the settings.
+    fn apply_blur(&mut self) {
+        let wanted = self.overlay.shared.config.lock().unwrap().blur();
+        if wanted == self.blur_applied {
+            return;
+        }
+        self.blur_applied = wanted;
+        let result = (|| {
+            if self.blur.is_none() {
+                let blur = Blur::new(self.overlay.hwnd())?;
+                win::round_corners(blur.hwnd, theme::current().skin != Skin::Retro);
+                self.blur = Some(blur);
+            }
+            self.blur.as_ref().map_or(Ok(()), |b| b.set(wanted))
+        })();
+        if let Err(e) = result {
+            crate::log(&format!("blur: {e}"));
+            self.error = Some("Couldn't blur the background. This needs Windows 11.".into());
+            self.overlay.shared.config.lock().unwrap().blur = false;
+        }
+    }
+
     fn reset_settings(&mut self) {
         let cfg = {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
@@ -964,15 +993,19 @@ impl App {
                     .on_hover_text("Windows follows the system's light or dark mode and its accent color");
             });
             ui.horizontal(|ui| {
-                ui.label("Transparency").on_hover_text("How much of what is behind the panel shows through its background");
-                let value = f32::from(cfg.transparency) / 100.0;
-                ui.scope(|ui| {
-                    ui.set_max_width(180.0);
-                    if let (Some(v), _) = level_slider(ui, "Transparency", value, 1.0, false, 18.0) {
-                        cfg.transparency = (v * 100.0).round() as u8;
+                ui.label("Opacity").on_hover_text("How solid the panel's background is. Lower it to see through it");
+                if let Some(v) = percent_slider(ui, "Opacity", 100 - cfg.transparency) {
+                    cfg.transparency = 100 - v;
+                }
+                let see_through = cfg.transparency > 0;
+                ui.add_enabled(see_through, egui::Checkbox::new(&mut cfg.blur, "Blur"))
+                    .on_hover_text("Blurs what shows through the background")
+                    .on_disabled_hover_text("Lower the opacity first; there is nothing to blur behind a solid background");
+                ui.add_enabled_ui(see_through && cfg.blur, |ui| {
+                    if let Some(v) = percent_slider(ui, "Blur strength", cfg.blur_strength) {
+                        cfg.blur_strength = v;
                     }
                 });
-                ui.label(RichText::new(format!("{}%", cfg.transparency)).color(text_dim()));
             });
             ui.horizontal(|ui| {
                 ui.label("Volume layout");
@@ -1275,10 +1308,14 @@ impl eframe::App for App {
                 style(ctx);
                 ctx.set_fonts(theme::fonts());
                 win::round_corners(self.overlay.hwnd(), look.skin != Skin::Retro);
+                if let Some(blur) = &self.blur {
+                    win::round_corners(blur.hwnd, look.skin != Skin::Retro);
+                }
                 ctx.request_repaint();
             }
             self.theme_applied = Some(theme);
         }
+        self.apply_blur();
         self.frames += 1;
         if self.frames == 2 {
             if self.start_visible { self.overlay.show(Via::Other) } else { self.overlay.hide() }
@@ -1583,6 +1620,19 @@ fn level_slider(ui: &mut egui::Ui, name: &str, value: f32, level: f32, muted: bo
     let pct = (target * 100.0).round() as f64;
     resp.widget_info(|| egui::WidgetInfo::slider(true, pct, name));
     (new, handle.center())
+}
+
+/// A short slider with its percentage behind it, for Settings. Returns the new value if the user changed it.
+fn percent_slider(ui: &mut egui::Ui, name: &str, value: u8) -> Option<u8> {
+    let new = ui
+        .allocate_ui(Vec2::new(84.0, 18.0), |ui| level_slider(ui, name, f32::from(value) / 100.0, 1.0, false, 18.0).0)
+        .inner
+        .map(|v| (v * 100.0).round() as u8);
+    // A fixed width, so the row doesn't shift while the number changes.
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), Sense::hover());
+    let label = format!("{}%", new.unwrap_or(value));
+    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), text_dim());
+    new
 }
 
 /// Speaker (or microphone) mute button. Returns true when clicked.

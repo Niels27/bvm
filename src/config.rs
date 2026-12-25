@@ -188,9 +188,15 @@ pub struct Config {
     pub check_updates: bool,
     #[serde(deserialize_with = "known_or_default")]
     pub theme: Theme,
-    /// How see-through the panel's background is, in percent. Text, icons and controls stay solid.
+    /// How see-through the panel's background is, in percent; Settings shows the opposite, "Opacity".
+    /// Text, icons and controls stay solid.
     #[serde(deserialize_with = "known_or_default")]
     pub transparency: u8,
+    /// Blur what shows through the background.
+    pub blur: bool,
+    /// In percent.
+    #[serde(deserialize_with = "known_or_default")]
+    pub blur_strength: u8,
     /// The panel stays above other windows, and closes when you click elsewhere.
     pub always_on_top: bool,
     /// Index into `profiles` of the active profile.
@@ -236,6 +242,8 @@ impl Default for Config {
             check_updates: true,
             theme: Theme::Dark,
             transparency: 0,
+            blur: false,
+            blur_strength: 50,
             collapsed_outputs: false,
             collapsed_inputs: false,
             profile: 0,
@@ -276,6 +284,8 @@ impl Config {
             legacy_sound_settings: d.legacy_sound_settings,
             theme: d.theme,
             transparency: d.transparency,
+            blur: d.blur,
+            blur_strength: d.blur_strength,
             check_updates: d.check_updates,
             ..self.clone()
         }
@@ -284,6 +294,11 @@ impl Config {
     /// The background's opacity, 0.0..=1.0.
     pub fn opacity(&self) -> f32 {
         1.0 - f32::from(self.transparency) / 100.0
+    }
+
+    /// How strongly to blur what shows through, 0.0..=1.0; None while there is nothing to blur.
+    pub fn blur(&self) -> Option<f32> {
+        (self.blur && self.transparency > 0).then(|| f32::from(self.blur_strength) / 100.0)
     }
 
     /// The outputs a switch cycles through; empty means all of them.
@@ -303,6 +318,7 @@ impl Config {
         }
         self.profile = self.profile.min(PROFILES - 1);
         self.transparency = self.transparency.min(100);
+        self.blur_strength = self.blur_strength.min(100);
         self.rule_return = self.rule_return.filter(|&p| p < PROFILES);
         self.rules.retain(|r| r.profile < PROFILES && !r.exe.is_empty());
         for r in &mut self.rules {
@@ -442,6 +458,13 @@ mod tests {
         let c = parse(r#"{"theme":"Gray","hotkey":"F9"}"#);
         assert_eq!((c.theme, c.hotkey.as_str()), (Theme::Dark, "F9"));
         assert_eq!(parse(r#"{"theme":"Retro"}"#).theme, Theme::Retro);
+    }
+
+    #[test]
+    fn a_solid_background_is_not_blurred() {
+        assert_eq!(parse(r#"{"blur":true}"#).blur(), None);
+        assert_eq!(parse(r#"{"blur":true,"transparency":40,"blur_strength":80}"#).blur(), Some(0.8));
+        assert_eq!(parse(r#"{"transparency":40}"#).blur(), None);
     }
 
     #[test]
