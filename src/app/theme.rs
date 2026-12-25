@@ -46,6 +46,8 @@ const GREEN: Look = look(false, [18, 33, 27], [227, 243, 234], [142, 178, 159], 
 const PINK: Look = look(true, [252, 229, 239], [64, 18, 42], [132, 66, 100], [240, 196, 216], [199, 40, 112]);
 const PURPLE: Look = look(false, [32, 23, 48], [237, 230, 250], [172, 156, 203], [57, 43, 83], [171, 130, 255]);
 const BLACK: Look = look(false, [0, 0, 0], [232, 232, 236], [142, 142, 150], [36, 36, 40], [63, 169, 245]);
+// No color at all: the bars are gray too.
+const CARBON: Look = look(false, [6, 6, 7], [214, 214, 218], [136, 136, 142], [32, 32, 35], [170, 172, 178]);
 const AERO: Look = Look { skin: Skin::Aero, ..look(true, [214, 238, 252], [8, 36, 64], [34, 72, 104], [182, 212, 236], [0, 108, 188]) };
 const RETRO: Look =
     Look { skin: Skin::Retro, danger: [170, 0, 0], ..look(true, [192, 192, 192], [0, 0, 0], [56, 56, 56], [255, 255, 255], [0, 0, 128]) };
@@ -64,32 +66,17 @@ pub fn resolve(theme: Theme) -> Look {
     match theme {
         Theme::Dark => DARK,
         Theme::Light => LIGHT,
-        Theme::Windows => {
-            let (light, accent) = win::system_theme();
-            let base = if light { LIGHT } else { DARK };
-            Look { accent: readable(accent.unwrap_or(base.accent), light), ..base }
-        }
+        Theme::Windows => if win::light_mode() { LIGHT } else { DARK },
         Theme::Red => RED,
         Theme::Blue => BLUE,
         Theme::Green => GREEN,
         Theme::Pink => PINK,
         Theme::Purple => PURPLE,
         Theme::Black => BLACK,
+        Theme::Carbon => CARBON,
         Theme::Aero => AERO,
         Theme::Retro => RETRO,
     }
-}
-
-/// A user's accent can be nearly black or nearly white; nudge it so bars stay visible on the background.
-fn readable([r, g, b]: Rgb, light: bool) -> Rgb {
-    let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
-    let (toward, amount) = if light {
-        (0.0, ((luma - 150.0) / 105.0).clamp(0.0, 1.0) * 0.5)
-    } else {
-        (255.0, ((110.0 - luma) / 110.0).clamp(0.0, 1.0) * 0.6)
-    };
-    let mix = |c: u8| (f32::from(c) + (toward - f32::from(c)) * amount).round() as u8;
-    [mix(r), mix(g), mix(b)]
 }
 
 fn rgb([r, g, b]: Rgb) -> Color32 {
@@ -532,14 +519,6 @@ pub fn retro_bar(p: &egui::Painter, groove: Rect, fill: f32, live: f32, muted: b
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn extreme_accents_are_nudged_and_good_ones_kept() {
-        assert_eq!(readable([63, 169, 245], false), [63, 169, 245]);
-        assert!(readable([0, 0, 40], false)[2] > 40);
-        assert_eq!(readable([0, 120, 212], true), [0, 120, 212]);
-        assert!(readable([250, 250, 120], true)[0] < 250);
-    }
 
     /// WCAG contrast ratio.
     fn contrast(a: Rgb, b: Rgb) -> f32 {

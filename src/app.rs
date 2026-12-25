@@ -990,7 +990,7 @@ impl App {
                         }
                     })
                     .response
-                    .on_hover_text("Windows follows the system's light or dark mode and its accent color");
+                    .on_hover_text("Windows is Light or Dark, whichever mode the system is in");
             });
             ui.horizontal(|ui| {
                 ui.label("Opacity").on_hover_text("How solid the panel's background is. Lower it to see through it");
@@ -1297,7 +1297,7 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Windows' own mode and accent can change at any time; look again every few seconds.
+        // Windows' own mode can change at any time; look again every few seconds.
         let theme = self.overlay.shared.config.lock().unwrap().theme;
         let changed = self.theme_applied != Some(theme);
         if changed || (theme == Theme::Windows && self.theme_checked.elapsed() > Duration::from_secs(3)) {

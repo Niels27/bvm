@@ -54,7 +54,7 @@ pub struct Shortcut {
     pub action: Action,
 }
 
-/// The panel's colors. Windows follows the system's light or dark mode and accent color.
+/// The panel's colors. Windows is Light or Dark, whichever mode the system is in.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 pub enum Theme {
     #[default]
@@ -67,12 +67,13 @@ pub enum Theme {
     Pink,
     Purple,
     Black,
+    Carbon,
     Aero,
     Retro,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 11] = [
+    pub const ALL: [Theme; 12] = [
         Theme::Windows,
         Theme::Dark,
         Theme::Light,
@@ -82,6 +83,7 @@ impl Theme {
         Theme::Pink,
         Theme::Purple,
         Theme::Black,
+        Theme::Carbon,
         Theme::Aero,
         Theme::Retro,
     ];
@@ -97,6 +99,7 @@ impl Theme {
             Theme::Pink => "Pink",
             Theme::Purple => "Purple",
             Theme::Black => "True black",
+            Theme::Carbon => "Carbon",
             Theme::Aero => "Frutiger Aero",
             Theme::Retro => "Retro",
         }

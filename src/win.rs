@@ -149,13 +149,9 @@ fn dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     (r == ERROR_SUCCESS).then_some(data)
 }
 
-/// Windows' app mode (true for light) and the accent color the user picked, if it can be read.
-pub fn system_theme() -> (bool, Option<[u8; 3]>) {
-    let light = dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme")).is_some_and(|v| v != 0);
-    // Stored as 0xAABBGGRR.
-    let accent = dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"), w!("AccentColorMenu"))
-        .map(|c| [c as u8, (c >> 8) as u8, (c >> 16) as u8]);
-    (light, accent)
+/// Whether Windows' app mode is light.
+pub fn light_mode() -> bool {
+    dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme")).is_some_and(|v| v != 0)
 }
 
 pub fn autostart_enabled() -> bool {
