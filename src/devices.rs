@@ -301,17 +301,17 @@ fn chime(rate: u32, frames: u32) -> Vec<f32> {
         .collect()
 }
 
-/// Opens Windows' own settings for one device: the Settings app page, or the classic Sound control panel.
-pub fn open_settings(id: &str, input: bool, legacy: bool) {
+/// Opens Windows' own sound settings: the Settings app page, or the classic Sound control panel.
+pub fn open_settings(input: bool, legacy: bool) {
     let (file, args) = if legacy {
-        // The classic panel can't be opened on one device; open its Playback or Recording tab.
+        // Its Playback or Recording tab.
         (HSTRING::from("control.exe"), HSTRING::from(if input { "mmsys.cpl,,1" } else { "mmsys.cpl,,0" }))
     } else {
-        (HSTRING::from(format!("ms-settings:sound-properties?endpointId={id}")), HSTRING::new())
+        (HSTRING::from("ms-settings:sound"), HSTRING::new())
     };
     let r = unsafe { ShellExecuteW(Some(HWND::default()), w!("open"), &file, &args, PCWSTR::null(), SW_SHOWNORMAL) };
     if r.0 as isize <= 32 {
-        crate::log(&format!("opening sound settings for {id}: code {}", r.0 as isize));
+        crate::log(&format!("opening sound settings: code {}", r.0 as isize));
     }
 }
 

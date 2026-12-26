@@ -27,8 +27,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use windows::Win32::Foundation::HWND;
 
 pub const WIDTH: f32 = 418.0;
-/// Width of a device row's four icons.
-const DEVICE_ICONS: f32 = 4.0 * ICON + 3.0 * 2.0;
+/// Width of a device row's three icons.
+const DEVICE_ICONS: f32 = 3.0 * ICON + 2.0 * 2.0;
 /// Size of the small round icon buttons in device rows.
 const ICON: f32 = 22.0;
 const MAX_BODY_HEIGHT: f32 = 504.0;
@@ -183,6 +183,12 @@ impl Overlay {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Shortcuts,
+    Profiles,
+}
+
 pub struct App {
     overlay: Arc<Overlay>,
     hotkeys: GlobalHotKeyManager,
@@ -208,8 +214,8 @@ pub struct App {
     pinned: Option<bool>,
     /// The shortcut being recorded.
     capturing: Option<Capture>,
-    /// Settings shows the "Shortcuts" screen.
-    shortcuts_open: bool,
+    /// The screen one level below Settings, if one is open.
+    page: Option<Page>,
     /// The "Defaults" button asked "are you sure?" and waits for the answer.
     confirm_defaults: bool,
     /// Hotkey id to what it does, shared with the hotkey handler.
@@ -231,7 +237,7 @@ pub struct App {
     /// The list of running apps under the rule's name field is showing.
     apps_list_open: bool,
     /// The screen the error was shown on; leaving it clears the error.
-    error_view: (bool, bool, bool),
+    error_view: (bool, Option<Page>, bool),
     /// Height the panel wants, from its content only. Deriving it from the current window size
     /// made it flip between two values at fractional scaling (pixel rounding), shaking the window.
     wanted_height: f32,
@@ -314,7 +320,7 @@ impl App {
             devices_tab: false,
             pinned: None,
             capturing: None,
-            shortcuts_open: false,
+            page: None,
             confirm_defaults: false,
             actions: actions.clone(),
             registered: Vec::new(),
@@ -328,7 +334,7 @@ impl App {
             new_rule_profile: 1,
             windowed_apps: None,
             apps_list_open: false,
-            error_view: (debug_pin().as_deref() == Some("settings"), false, false),
+            error_view: (debug_pin().as_deref() == Some("settings"), None, false),
             wanted_height: 300.0,
             resizing: None,
             master_height: 60.0,
@@ -636,10 +642,20 @@ impl App {
             let mut section = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !collapsed);
             section.set_open(!collapsed);
             ui.horizontal(|ui| {
+                // The header already keeps room for its arrow; more would leave the cog adrift.
+                ui.spacing_mut().item_spacing.x = 0.0;
                 if section_header(ui, title, section.openness(ui.ctx()), collapsed).clicked() {
                     let mut cfg = self.overlay.shared.config.lock().unwrap();
                     if input { cfg.collapsed_inputs = !collapsed } else { cfg.collapsed_outputs = !collapsed }
                     config::save(&cfg);
+                }
+                let cog = |p: &egui::Painter, c, color| {
+                    p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
+                };
+                if icon_button(ui, &format!("Windows {} settings", title.to_lowercase()), cog).clicked() {
+                    self.pinned = Some(false);
+                    let legacy = self.overlay.shared.config.lock().unwrap().legacy_sound_settings;
+                    devices::open_settings(input, legacy);
                 }
                 if !input {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -668,14 +684,14 @@ impl App {
     }
 
     /// One device: default dot, name (with the star on outputs) and value, slider with live level, then
-    /// mute, test, spatial sound or enhancements, and Windows settings. Right-click to enable or disable.
+    /// mute, test, and spatial sound or enhancements. Right-click to enable or disable.
     fn device_row(&mut self, ui: &mut egui::Ui, d: &DeviceRow, favorite: bool, testing: bool, show_disabled: bool) {
         let key = device_key(&d.id);
         let value = self.shown_value(&key, d.volume);
         let level = self.levels.get(&key).copied().unwrap_or(0.0);
         let kind = if d.input { "input" } else { "output" };
         let mut actions: Vec<Cmd> = Vec::new();
-        let (mut star, mut settings) = (false, false);
+        let mut star = false;
         // Screen y of the slider's centre, measured once it is laid out.
         let mut slider_y = 0.0;
         let hovered = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0)));
@@ -766,15 +782,11 @@ impl App {
                         }
                         self.effects_button(ui, d, &mut actions);
                     } else {
-                        if icon_button(ui, "Play a test sound", paint_play).clicked() {
+                        if icon_button(ui, "Play a test sound", paint_note).clicked() {
                             actions.push(Cmd::TestTone(d.id.clone()));
                         }
                         self.spatial_button(ui, d, &mut actions);
                     }
-                    settings = icon_button(ui, "Windows settings for this device", |p, c, color| {
-                        p.text(c, egui::Align2::CENTER_CENTER, "⚙", egui::FontId::proportional(13.0), color);
-                    })
-                    .clicked();
                 });
             });
         });
@@ -783,11 +795,6 @@ impl App {
 
         for cmd in actions {
             self.send(cmd);
-        }
-        if settings {
-            self.pinned = Some(false);
-            let legacy = self.overlay.shared.config.lock().unwrap().legacy_sound_settings;
-            devices::open_settings(&d.id, d.input, legacy);
         }
         if star {
             let mut cfg = self.overlay.shared.config.lock().unwrap();
@@ -922,10 +929,17 @@ impl App {
             ui.add_space(gap);
         }
         heading(ui, "General");
-        if ui.add_sized([110.0, 28.0], egui::Button::new("Shortcuts")).clicked() {
-            self.cancel_capture();
-            self.shortcuts_open = true;
-        }
+        ui.horizontal(|ui| {
+            if ui.add_sized([110.0, 28.0], egui::Button::new("Shortcuts")).clicked() {
+                self.cancel_capture();
+                self.page = Some(Page::Shortcuts);
+            }
+            let profiles = ui.add_sized([110.0, 28.0], egui::Button::new("Profiles"));
+            if profiles.on_hover_text("Link apps to profiles A to E").clicked() {
+                self.cancel_capture();
+                self.page = Some(Page::Profiles);
+            }
+        });
         ui.add_space(4.0);
         let mut restart_as_admin = false;
         {
@@ -971,11 +985,6 @@ impl App {
                 quit(&self.overlay.shared);
             }
         }
-        ui.add_space(6.0);
-        ui.label(RichText::new("Link an app to a profile").size(12.0).color(text_dim()))
-            .on_hover_text("While the app runs, its profile is active. When it closes, your previous profile comes back.");
-        ui.add_space(4.0);
-        self.rules(ui);
         ui.add_space(gap);
 
         heading(ui, "Appearance");
@@ -1106,7 +1115,7 @@ impl App {
                 });
             }
             ui.checkbox(&mut cfg.legacy_sound_settings, "Device settings open the classic Sound control panel").on_hover_text(
-                "What the ⚙ on a device opens. Off: the modern Windows Settings page. On: the old (legacy) Sound window",
+                "What the ⚙ next to Output and Input opens. Off: the modern Windows Settings page. On: the old (legacy) Sound window",
             );
             if *cfg != before {
                 config::save(&cfg);
@@ -1131,6 +1140,15 @@ impl App {
                 }
             });
         });
+    }
+
+    fn profiles_screen(&mut self, ui: &mut egui::Ui) {
+        let help = "While a linked app runs, its profile is active. When it closes, your previous profile comes back.";
+        ui.label(RichText::new(help).size(12.0).color(text_dim()));
+        ui.add_space(12.0);
+        heading(ui, "Link an app to a profile");
+        self.rules(ui);
+        ui.add_space(8.0);
     }
 
     /// The app rules as a card: one row per rule and a last row to add one, in three aligned columns.
@@ -1330,11 +1348,11 @@ impl eframe::App for App {
         }
         if self.overlay.open_settings.swap(false, Ordering::Relaxed) {
             self.settings_open = true;
-            self.shortcuts_open = false;
+            self.page = None;
         }
         if self.overlay.open_devices.swap(false, Ordering::Relaxed) {
             self.cancel_capture();
-            (self.devices_tab, self.settings_open, self.shortcuts_open) = (true, false, false);
+            (self.devices_tab, self.settings_open, self.page) = (true, false, None);
         }
         self.overlay.on_devices.store(self.devices_tab && !self.settings_open, Ordering::Relaxed);
         if self.overlay.just_shown.swap(false, Ordering::Relaxed) {
@@ -1369,8 +1387,8 @@ impl eframe::App for App {
             self.overlay.hide();
         }
         if self.capturing.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.shortcuts_open {
-                self.shortcuts_open = false
+            if self.page.is_some() {
+                self.page = None
             } else if self.settings_open {
                 self.settings_open = false
             } else {
@@ -1404,9 +1422,13 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.set_height(28.0);
                     if self.settings_open {
-                        let title = if self.shortcuts_open { "Shortcuts" } else { "Settings" };
+                        let title = match self.page {
+                            Some(Page::Shortcuts) => "Shortcuts",
+                            Some(Page::Profiles) => "Profiles",
+                            None => "Settings",
+                        };
                         ui.label(RichText::new(title).size(15.0).color(text()));
-                        if !self.shortcuts_open && !self.confirm_defaults && self.settings_changed() {
+                        if self.page.is_none() && !self.confirm_defaults && self.settings_changed() {
                             ui.add_space(4.0);
                             let button = egui::Button::new(RichText::new("Defaults").size(12.0));
                             if ui.add(button).on_hover_text("Put these settings back the way BVM comes").clicked() {
@@ -1435,8 +1457,8 @@ impl eframe::App for App {
                     }
                     if gear.clicked() {
                             self.cancel_capture();
-                            if self.shortcuts_open {
-                            self.shortcuts_open = false;
+                            if self.page.is_some() {
+                            self.page = None;
                         } else {
                             self.settings_open = !self.settings_open;
                         }
@@ -1457,7 +1479,7 @@ impl eframe::App for App {
             };
             ui.add_space(if hidden_line { 9.0 } else if self.settings_open { 15.0 } else { 18.0 });
             updates::prompt(ui, &self.overlay);
-            let view = (self.settings_open, self.shortcuts_open, self.devices_tab);
+            let view = (self.settings_open, self.page, self.devices_tab);
             if view != self.error_view {
                 self.error_view = view;
                 self.error = None;
@@ -1474,7 +1496,7 @@ impl eframe::App for App {
             let screen = ui.input(|i| i.viewport().monitor_size).map_or(f32::MAX, |s| s.y);
             let mut chosen = None;
             let mut only_master = false;
-            let max_body = if self.settings_open && !self.shortcuts_open {
+            let max_body = if self.settings_open && self.page.is_none() {
                 SETTINGS_BODY_HEIGHT.min(screen - 140.0)
             } else if self.settings_open {
                 MAX_BODY_HEIGHT
@@ -1500,10 +1522,12 @@ impl eframe::App for App {
             let out = area.show(ui, |ui| {
                 // The scroll bar floats in this strip, right of the content.
                 ui.set_max_width(WIDTH - 32.0);
-                if self.settings_open && self.shortcuts_open {
-                    self.shortcuts_screen(ui)
-                } else if self.settings_open {
-                    self.settings(ui)
+                if self.settings_open {
+                    match self.page {
+                        Some(Page::Shortcuts) => self.shortcuts_screen(ui),
+                        Some(Page::Profiles) => self.profiles_screen(ui),
+                        None => self.settings(ui),
+                    }
                 } else if self.devices_tab {
                     self.devices(ui, &snap)
                 } else {
@@ -1750,33 +1774,38 @@ fn paint_wave(p: &egui::Painter, c: Pos2, color: Color32) {
     }
 }
 
-/// Mic test: a small mic with a play triangle.
-/// A head in profile, speaking to the left: three sound waves leave its mouth.
+/// Mic test: someone speaking, as a plain head and shoulders with sound waves in front.
 fn paint_mic_test(p: &egui::Painter, c: Pos2, color: Color32) {
-    let at = |x: f32, y: f32| Pos2::new(c.x + 0.3 + x * 0.9, c.y + y * 0.9);
-    let fill = |points: &[(f32, f32)]| {
-        let points = points.iter().map(|&(x, y)| at(x, y)).collect();
-        p.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-    };
-    // The silhouette is put together from convex pieces: skull, face, nose and neck.
-    p.circle_filled(at(3.5, -2.8), 4.7 * 0.9, color);
-    fill(&[(-1.0, -3.0), (3.0, -3.0), (3.0, 5.0), (0.0, 5.0), (-1.1, 3.6)]);
-    fill(&[(-1.0, -1.6), (-1.0, 0.6), (-2.8, -0.2)]);
-    fill(&[(2.0, 1.0), (6.6, 1.0), (6.6, 7.5), (2.0, 7.5)]);
-    for radius in [3.0, 5.2, 7.4] {
+    let at = |x: f32, y: f32| Pos2::new(c.x + x, c.y + y);
+    p.circle_filled(at(2.5, -3.0), 3.4, color);
+    let shoulders = (0..=12)
+        .map(|i| {
+            let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+            at(2.5 + 5.5 * a.cos(), 7.0 + 5.0 * a.sin())
+        })
+        .collect();
+    p.add(egui::Shape::convex_polygon(shoulders, color, Stroke::NONE));
+    for radius in [3.0, 5.5] {
         let wave = (0..=8)
             .map(|i| {
                 let a = std::f32::consts::PI * (0.75 + 0.5 * i as f32 / 8.0);
-                at(-1.5 + radius * a.cos(), 1.6 + radius * a.sin())
+                at(-2.0 + radius * a.cos(), -1.0 + radius * a.sin())
             })
             .collect();
         p.add(egui::Shape::line(wave, Stroke::new(1.2, color)));
     }
 }
 
-fn paint_play(p: &egui::Painter, c: Pos2, color: Color32) {
-    let tri = vec![Pos2::new(c.x - 3.5, c.y - 5.5), Pos2::new(c.x + 5.5, c.y), Pos2::new(c.x - 3.5, c.y + 5.5)];
-    p.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+/// Test sound: two beamed eighth notes.
+fn paint_note(p: &egui::Painter, c: Pos2, color: Color32) {
+    let at = |x: f32, y: f32| Pos2::new(c.x + x, c.y + y);
+    let stem = Stroke::new(1.4, color);
+    p.circle_filled(at(-3.5, 4.5), 2.5, color);
+    p.circle_filled(at(4.0, 3.0), 2.5, color);
+    p.line_segment([at(-1.7, 4.5), at(-1.7, -4.5)], stem);
+    p.line_segment([at(5.8, 3.0), at(5.8, -6.0)], stem);
+    let beam = vec![at(-2.4, -5.0), at(6.5, -6.7), at(6.5, -3.9), at(-2.4, -2.2)];
+    p.add(egui::Shape::convex_polygon(beam, color, Stroke::NONE));
 }
 
 fn paint_mic(p: &egui::Painter, c: Pos2, color: Color32, muted: bool) {
